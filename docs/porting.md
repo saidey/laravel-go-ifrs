@@ -1,0 +1,37 @@
+# Porting Eloquent IFRS to Laravel Go
+
+## References
+
+Source reviewed on December 3, 2026:
+
+- [Eloquent IFRS](https://github.com/ekmungai/eloquent-ifrs), pinned to commit [`378dc6d0c6d1ae4531f6e17920572268d16c64aa`](https://github.com/ekmungai/eloquent-ifrs/tree/378dc6d0c6d1ae4531f6e17920572268d16c64aa), October 30, 2026.
+- Its [account model](https://github.com/ekmungai/eloquent-ifrs/blob/378dc6d0c6d1ae4531f6e17920572268d16c64aa/src/Models/Account.php), [reporting periods](https://github.com/ekmungai/eloquent-ifrs/blob/378dc6d0c6d1ae4531f6e17920572268d16c64aa/src/Models/ReportingPeriod.php), [journal entry](https://github.com/ekmungai/eloquent-ifrs/blob/378dc6d0c6d1ae4531f6e17920572268d16c64aa/src/Transactions/JournalEntry.php), and [worked-example tests](https://github.com/ekmungai/eloquent-ifrs/blob/378dc6d0c6d1ae4531f6e17920572268d16c64aa/tests/Feature/DocumentationExamplesTest.php).
+- [Laravel Go package development](https://laravel.com/go/docs/packages), [models and transaction contexts](https://laravel.com/go/docs/models#models-in-transactions), and [migrations](https://laravel.com/go/docs/migrations).
+- Implementation was checked against the downloaded `go.laravel.com v0.1.1` source and its bundled version-matched documentation. Go 1.27.4 was used locally.
+
+## Design decisions
+
+This package targets Laravel Go directly and implements `laravel.Package`. Laravel registers and runs its migrations, and its `db.Transaction` callback context carries all posting writes. There is no separate ORM or database pool hidden inside the package.
+
+The PHP package relies on Eloquent models, traits, authentication state, scopes, and service providers. Go uses explicit entity-bound methods and returned errors. The accounting behavior is the compatibility target; PHP class signatures, database tables, and implicit authentication behavior are not preserved.
+
+`Journal` represents a complete posting request. Every line explicitly selects its debit or credit side. Higher-level documents will compile into this representation, so tax, settlement, and FX workflows share one posting boundary. The initial API supports a general journal only; it does not impose all of the upstream transaction-specific account restrictions.
+
+Money uses integer ten-thousandths. This matches the precision shown in upstream worked examples without reproducing floating-point calculations. Four-place precision is an initial design choice; quantities, exchange rates, rounding policies, and currency-specific precision need separate treatment before adding tax and FX calculation.
+
+Every scoped operation carries an entity ID explicitly. Composite foreign keys protect relationships at the database boundary. Entity authorization belongs to the host application. Per-entity locking serializes library writes and period closing; it is a correctness-first baseline that needs benchmarking before supporting large workloads.
+
+Only posted journals and entries are stored. Draft document editing, reversals, an adjustment workflow, attachments, actor metadata, and external accounting exports require additional design. No automatic FX conversion is performed. All amounts are in the entity's reporting currency.
+
+The report validates individual entry sides and the final trial balance. This is a limited consistency check, not cryptographic tamper detection: balanced direct database changes may remain undetected.
+
+## Milestones and acceptance criteria
+
+1. **Ledger foundation (initial implementation).** Package registration, migrations, account types, reporting periods, atomic journals, exact arithmetic, duplicate rejection, entity constraints, and trial balance. Tests cover the Laravel integration, explicit tax splits from upstream examples, period boundaries, rollback, and concurrent duplicate requests. Test PostgreSQL/MySQL before claiming support beyond SQLite.
+2. **Sales and purchases.** Port all ten transaction types and their allowed main/line account rules. Add line-item quantities, explicit rounding policy, VAT, and document numbering. Translate upstream tests into fixtures with pinned expected entries and balances.
+3. **Settlement.** Assignments, partial settlement, notes, outstanding balances, and aging schedules. Require duplicate-safe settlement under concurrent requests and tests for over-clearance and cross-entity/currency failures.
+4. **Currency and period completion.** Separate rate precision from amount precision; add realized and unrealized FX, closing rates, adjusting status, opening balances, and year-end closing. Test non-January fiscal years and closing/reopening rules against upstream examples.
+5. **Financial reporting and audit.** Balance sheet, income statement, cash flow, schedules, statements, integrity verification, and import/export. Review each report's accounting rules and reconciliation properties before describing it as IFRS-compatible.
+6. **Release readiness.** Complete the database matrix, migration upgrade tests, performance benchmarks, user documentation, and semantic versioning policy. Test real Laravel Go applications and publish a compatibility matrix for each supported framework release.
+
+Each milestone should have independently reviewed accounting fixtures. The upstream PHP suite remains the reference for behavior; the few adapted assertions currently included do not establish complete equivalence.

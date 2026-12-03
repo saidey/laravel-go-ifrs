@@ -1,0 +1,106 @@
+package ifrs
+
+import "errors"
+
+var (
+	ErrInvalid            = errors.New("ifrs: invalid input")
+	ErrNotFound           = errors.New("ifrs: record not found for entity")
+	ErrUnbalanced         = errors.New("ifrs: journal debits must equal credits")
+	ErrPeriodClosed       = errors.New("ifrs: reporting period is closed")
+	ErrPeriodMissing      = errors.New("ifrs: no reporting period covers this date")
+	ErrPeriodOverlap      = errors.New("ifrs: reporting periods overlap")
+	ErrDuplicateReference = errors.New("ifrs: journal reference already posted")
+	ErrIntegrity          = errors.New("ifrs: ledger integrity violation")
+)
+
+// AccountType uses the account type names of Eloquent IFRS.
+type AccountType string
+
+const (
+	NonCurrentAsset     AccountType = "NON_CURRENT_ASSET"
+	ContraAsset         AccountType = "CONTRA_ASSET"
+	Inventory           AccountType = "INVENTORY"
+	Bank                AccountType = "BANK"
+	CurrentAsset        AccountType = "CURRENT_ASSET"
+	Receivable          AccountType = "RECEIVABLE"
+	NonCurrentLiability AccountType = "NON_CURRENT_LIABILITY"
+	Control             AccountType = "CONTROL"
+	CurrentLiability    AccountType = "CURRENT_LIABILITY"
+	Payable             AccountType = "PAYABLE"
+	Equity              AccountType = "EQUITY"
+	OperatingRevenue    AccountType = "OPERATING_REVENUE"
+	OperatingExpense    AccountType = "OPERATING_EXPENSE"
+	NonOperatingRevenue AccountType = "NON_OPERATING_REVENUE"
+	DirectExpense       AccountType = "DIRECT_EXPENSE"
+	OverheadExpense     AccountType = "OVERHEAD_EXPENSE"
+	OtherExpense        AccountType = "OTHER_EXPENSE"
+	Reconciliation      AccountType = "RECONCILIATION"
+)
+
+func (t AccountType) valid() bool {
+	switch t {
+	case NonCurrentAsset, ContraAsset, Inventory, Bank, CurrentAsset, Receivable,
+		NonCurrentLiability, Control, CurrentLiability, Payable, Equity,
+		OperatingRevenue, OperatingExpense, NonOperatingRevenue, DirectExpense,
+		OverheadExpense, OtherExpense, Reconciliation:
+		return true
+	}
+	return false
+}
+
+// Entity is an independent set of books. Currency is its reporting currency.
+type Entity struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Currency string `json:"currency"`
+}
+
+type Account struct {
+	ID       int64       `json:"id"`
+	EntityID int64       `json:"entity_id"`
+	Code     string      `json:"code"`
+	Name     string      `json:"name"`
+	Type     AccountType `json:"type"`
+}
+
+// Period covers Start through the day before End. Dates use YYYY-MM-DD.
+type Period struct {
+	ID       int64  `json:"id"`
+	EntityID int64  `json:"entity_id"`
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	Closed   bool   `json:"closed"`
+}
+
+// Line contains exactly one positive Debit or Credit.
+type Line struct {
+	AccountID int64  `json:"account_id"`
+	Debit     Amount `json:"debit"`
+	Credit    Amount `json:"credit"`
+}
+
+// Journal is a posting request in the entity's reporting currency.
+// Reference must be unique within the entity; it protects against duplicate posts.
+type Journal struct {
+	Reference string `json:"reference"`
+	Date      string `json:"date"`
+	Narration string `json:"narration"`
+	Lines     []Line `json:"lines"`
+}
+
+type TrialBalanceRow struct {
+	Account Account `json:"account"`
+	Debit   Amount  `json:"debit"`
+	Credit  Amount  `json:"credit"`
+}
+
+// TrialBalance is cumulative through AsOf, including that date. Rows contain
+// net account balances; TotalDebit and TotalCredit are the sums of those rows.
+type TrialBalance struct {
+	EntityID    int64             `json:"entity_id"`
+	Currency    string            `json:"currency"`
+	AsOf        string            `json:"as_of"`
+	Rows        []TrialBalanceRow `json:"rows"`
+	TotalDebit  Amount            `json:"total_debit"`
+	TotalCredit Amount            `json:"total_credit"`
+}

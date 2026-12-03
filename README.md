@@ -2,14 +2,126 @@
 
 Double-entry accounting for [Laravel Go](https://laravel.com/go), inspired by [Eloquent IFRS](https://github.com/ekmungai/eloquent-ifrs).
 
-> Early development: this is an independent Go port in progress. Full feature parity and IFRS reporting are not yet implemented.
+**Early development.** This repository contains the first working ledger foundation of an independent Go port. Full Eloquent IFRS feature parity and IFRS financial statements are planned. The package does not yet provide IFRS-compliant reporting.
 
 ## Acknowledgments
 
-Thank you to **Edward Mungai** and all contributors to **[ekmungai/eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs)** for creating and maintaining the original package. Its accounting model, documentation, and worked examples are the foundation for this Go effort.
+Thank you to **Edward Mungai** and all contributors to **[ekmungai/eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs)** for creating and maintaining the original package. Its accounting model, documentation, and worked examples provide the foundation for this Go effort.
 
-The original project is released under the MIT license. Its copyright and license notice will be preserved in this repository. This project is independently maintained and is not an official Laravel or Eloquent IFRS release.
+The original package is MIT licensed. We preserve Edward Mungai's copyright and the original license text in [LICENSE](LICENSE). Account type names and adapted example assertions credit the upstream project. This project is independently maintained and is not an official release of Laravel or Eloquent IFRS.
 
-## Development
+## Requirements
 
-The first implementation targets Laravel Go `v0.1.1` and Go `1.27`, with package migrations, entity-scoped journals, exact decimal amounts, reporting periods, and a trial balance. Source, tests, installation instructions, and a feature parity roadmap are being prepared.
+- Go 1.27 or later.
+- Laravel Go `v0.1.1`, pinned in `go.mod` while its APIs evolve.
+- A Laravel database connection. SQLite is used for local verification; PostgreSQL and MySQL integration checks are configured in CI.
+
+## Install in Laravel Go
+
+```sh
+go get github.com/saidey/laravel-go-ifrs
+```
+
+Add the package to your existing `bootstrap/app.go` options:
+
+```go
+import (
+    ifrs "github.com/saidey/laravel-go-ifrs"
+    laravel "go.laravel.com"
+)
+
+func Options() laravel.Options {
+    return laravel.Options{
+        Packages: []laravel.Package{ifrs.New()},
+        // Keep your application's other options and database drivers here.
+    }
+}
+```
+
+Run the application's migrations:
+
+```sh
+laravel migrate
+```
+
+The package registers five `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
+
+## Post a journal
+
+Pass a Laravel request or application context to every operation. This example assumes an existing entity and accounts; a complete runnable setup is in [examples/sales](examples/sales/main.go).
+
+```go
+ledger := ifrs.ForEntity(entity.ID)
+value, err := ifrs.ParseAmount("100.00")
+if err != nil {
+    return err
+}
+
+journalID, err := ledger.Post(ctx, ifrs.Journal{
+    Reference: "CS-0001",
+    Date:      "2026-12-03",
+    Narration: "Cash sale",
+    Lines: []ifrs.Line{
+        {AccountID: bank.ID, Debit: value},
+        {AccountID: sales.ID, Credit: value},
+    },
+})
+if err != nil {
+    return err
+}
+_ = journalID
+
+report, err := ledger.TrialBalance(ctx, "2026-12-03")
+```
+
+Create books with `CreateEntity(ctx, name, currency)`, then call `ledger.CreateAccount` and `ledger.OpenPeriod`. Periods use **[start, end)** boundaries: `2026-01-01` through `2027-01-01` covers all of 2026. Report cutoff dates are inclusive. Dates are calendar dates formatted as `YYYY-MM-DD`.
+
+Amounts have exactly four decimal places and use scaled signed integers in storage. `ParseAmount` rejects excess precision instead of rounding. `Amount(1)` means `0.0001`; construct currency amounts from decimal strings. JSON amounts are strings such as `"100.0000"`. Arithmetic that exceeds the signed 64-bit range returns `ErrOverflow`.
+
+## Implemented
+
+- Laravel package registration and migrations.
+- Independent entities, one reporting currency per entity, and all 18 upstream account type names.
+- Explicit account codes, unique within each entity.
+- Non-overlapping reporting periods and a posting lock when a period closes.
+- Balanced general journals with multiple debit and credit lines.
+- Atomic journal and entry persistence through Laravel's database transaction context.
+- Entity-scoped references that reject duplicate posts with `ErrDuplicateReference`.
+- Account ownership checks and composite foreign keys preventing cross-entity entries.
+- A cumulative trial balance with exact net debit/credit totals and date filtering.
+
+Entity selection is explicit: `ForEntity(id)` scopes queries; your application must authorize access to that entity before calling it. A repeated journal reference is rejected, even when the payload matches; fetch/replay semantics are not yet provided. Calls inside an application transaction join it, so the outer commit determines durability.
+
+Posted entries have no public update/delete API. Database administrators can still change rows directly; upstream-style tamper detection, audit hashes, and repair commands are not implemented. Closing a period currently only blocks posting. It does not generate closing journals, carry forward opening balances, or enter an adjusting phase.
+
+## Port roadmap
+
+| Area | Status |
+| --- | --- |
+| General journal and trial balance | Initial implementation |
+| Categories, configurable account codes, richer account queries | Planned |
+| Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Planned |
+| VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
+| Assignments, partial settlement and aging | Planned |
+| Exchange rates, realized FX and closing translations | Planned |
+| Opening balances, adjusting periods and year-end closing | Planned |
+| Balance sheet, income statement, cash flow, account statements/schedules | Planned |
+| Ledger tamper detection, audit and repair workflows | Planned |
+| PHP database import and migration tooling | Planned |
+
+The [porting notes](docs/porting.md) record the upstream revision, architecture decisions, and proposed milestones. This initial report implementation reads the selected ledger history into memory and serializes operations per entity. Large-ledger performance work is still ahead; no throughput or scale claims are made.
+
+## Develop
+
+```sh
+go mod download
+go test ./...
+go vet ./...
+go run ./examples/sales
+```
+
+For optional PostgreSQL or MySQL tests, set `IFRS_TEST_DATABASE_URL` to a **dedicated test database** before running the tests. Tests create tables and example entities in that database. Without it, every test uses a temporary SQLite database. CI also runs the race detector. The adapted upstream examples check expected balances; they do not execute the PHP test suite or establish full parity.
+
+## License
+
+[MIT](LICENSE), with the original Eloquent IFRS attribution preserved.

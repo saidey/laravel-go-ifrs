@@ -1,0 +1,10 @@
+*.exe
+*.test
+*.out
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+.idea/
+.vscode/
