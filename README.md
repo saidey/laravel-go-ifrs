@@ -78,6 +78,10 @@ Create books with `CreateEntity(ctx, name, currency)`, then call `ledger.CreateA
 
 Amounts have exactly four decimal places and use scaled signed integers in storage. `ParseAmount` rejects excess precision instead of rounding. `Amount(1)` means `0.0001`; construct currency amounts from decimal strings. JSON amounts are strings such as `"100.0000"`. Arithmetic that exceeds the signed 64-bit range returns `ErrOverflow`.
 
+## Exchange rates
+
+`ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
+
 ## Implemented
 
 - Laravel package registration and migrations.
@@ -103,7 +107,8 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
 | Assignments, partial settlement and aging | Planned |
-| Exchange rates, realized FX and closing translations | Planned |
+| Exchange rate precision | Started; conversion arithmetic only |
+| Realized FX and closing translations | Planned |
 | Opening balances, adjusting periods and year-end closing | Planned |
 | Balance sheet, income statement, cash flow, account statements/schedules | Planned |
 | Ledger tamper detection, audit and repair workflows | Planned |

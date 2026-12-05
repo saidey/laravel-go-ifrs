@@ -17,7 +17,7 @@ The PHP package relies on Eloquent models, traits, authentication state, scopes,
 
 `Journal` represents a complete posting request. Every line explicitly selects its debit or credit side. Higher-level documents will compile into this representation, so tax, settlement, and FX workflows share one posting boundary. The initial API supports a general journal only; it does not impose all of the upstream transaction-specific account restrictions.
 
-Money uses integer ten-thousandths. This matches the precision shown in upstream worked examples without reproducing floating-point calculations. Four-place precision is an initial design choice; quantities, exchange rates, rounding policies, and currency-specific precision need separate treatment before adding tax and FX calculation.
+Money uses integer ten-thousandths. This matches the precision shown in upstream worked examples without reproducing floating-point calculations. Four-place precision is an initial design choice; quantities, broader rounding policies, and currency-specific precision need separate treatment before adding tax and FX calculation.
 
 Every scoped operation carries an entity ID explicitly. Composite foreign keys protect relationships at the database boundary. Entity authorization belongs to the host application. Per-entity locking serializes library writes and period closing; it is a correctness-first baseline that needs benchmarking before supporting large workloads.
 
@@ -30,7 +30,7 @@ The report validates individual entry sides and the final trial balance. This is
 1. **Ledger foundation (initial implementation).** Package registration, migrations, account types, reporting periods, atomic journals, exact arithmetic, duplicate rejection, entity constraints, and trial balance. Tests cover the Laravel integration, explicit tax splits from upstream examples, period boundaries, rollback, and concurrent duplicate requests. Test PostgreSQL/MySQL before claiming support beyond SQLite.
 2. **Sales and purchases.** Port all ten transaction types and their allowed main/line account rules. Add line-item quantities, explicit rounding policy, VAT, and document numbering. Translate upstream tests into fixtures with pinned expected entries and balances.
 3. **Settlement.** Assignments, partial settlement, notes, outstanding balances, and aging schedules. Require duplicate-safe settlement under concurrent requests and tests for over-clearance and cross-entity/currency failures.
-4. **Currency and period completion.** Separate rate precision from amount precision; add realized and unrealized FX, closing rates, adjusting status, opening balances, and year-end closing. Test non-January fiscal years and closing/reopening rules against upstream examples.
+4. **Currency and period completion.** Rate precision separated from amount precision (started); add realized and unrealized FX, closing rates, adjusting status, opening balances, and year-end closing. Test non-January fiscal years and closing/reopening rules against upstream examples.
 5. **Financial reporting and audit.** Balance sheet, income statement, cash flow, schedules, statements, integrity verification, and import/export. Review each report's accounting rules and reconciliation properties before describing it as IFRS-compatible.
 6. **Release readiness.** Complete the database matrix, migration upgrade tests, performance benchmarks, user documentation, and semantic versioning policy. Test real Laravel Go applications and publish a compatibility matrix for each supported framework release.
 
