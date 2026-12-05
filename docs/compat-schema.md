@@ -1,6 +1,6 @@
 # Eloquent IFRS compatibility schema
 
-This release provides a compatible schema description and DDL generator, `CompatMigrations`, derived from [eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs) (MIT). `CompatMigrations` returns raw `CREATE TABLE` SQL and is not wired into the native migrator. Runtime reading and writing of an existing eloquent-ifrs database, including posting, reports, hash-chain integration, and soft deletes, is planned future work. `CompatLedgerHash` implements the pure ledger hash; wiring it into posting is planned. The host owns the users table.
+This release provides a compatible schema description and DDL generator, `CompatMigrations`, derived from [eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs) (MIT). `CompatMigrations` returns raw `CREATE TABLE` SQL and is not wired into the native migrator. Read-only ledger hash-chain verification is available through `VerifyCompatLedgerChain`; posting, reports, and other runtime compatibility are planned future work. `CompatLedgerHash` implements the pure ledger hash; wiring it into posting is planned. The host owns the users table.
 
 The user table name and user ID type are compatibility options: integer, bigint, or uuid. Upstream resolves the table from App\Models\User, falling back to users; its newly created users table uses unsigned bigint IDs. Recycled-object user_id and recyclable_id follow that ID type, with signedness shown below. The upstream table prefix defaults to ifrs_.
 
@@ -349,6 +349,6 @@ Indexes and unique keys: primary key id; no other explicit indexes or unique key
 
 ## Planned: runtime compatibility
 
-- Hash chain.
+- Hash-chain integration with posting.
 - Ordering.
 - Soft deletes.
