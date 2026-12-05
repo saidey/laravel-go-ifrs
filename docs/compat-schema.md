@@ -2,6 +2,8 @@
 
 This release provides a compatible schema description and DDL generator, `CompatMigrations`, derived from [eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs) (MIT). `CompatMigrations` returns raw `CREATE TABLE` SQL and is not wired into the native migrator. Read-only ledger hash-chain verification is available through `VerifyCompatLedgerChain`; posting, reports, and other runtime compatibility are planned future work. `CompatLedgerHash` implements the pure ledger hash; wiring it into posting is planned. The host owns the users table.
 
+Ledger verification hashes the stored wall-clock strings for `posting_date` and `created_at`. Configure the database session and driver so they do not convert these values between timezones.
+
 The user table name and user ID type are compatibility options: integer, bigint, or uuid. Upstream resolves the table from App\Models\User, falling back to users; its newly created users table uses unsigned bigint IDs. Recycled-object user_id and recyclable_id follow that ID type, with signedness shown below. The upstream table prefix defaults to ifrs_.
 
 This is the effective schema after 26 upstream migrations in filename order. Types describe Laravel migration declarations; SQL representation and implicit foreign-key indexes vary by database. A dash means no explicit default. Nullable columns have an implicit NULL default where supported. Every table has primary key id; no additional unique keys or explicit indexes are declared. Foreign keys have no specified delete action (database default, normally NO ACTION or RESTRICT); MySQL may create supporting indexes automatically. No foreign key is implied by an ID name alone.

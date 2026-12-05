@@ -50,6 +50,20 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	if report.Checked != 5 || report.MismatchID != 0 || len(report.Gaps) != 0 {
 		t.Fatalf("valid chain: %+v", report)
 	}
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err = VerifyCompatLedgerChain(context.Background(), tx, "sqlite", CompatHashOptions{}, "app-key", 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if report.Checked != 5 || report.MismatchID != 0 || len(report.Gaps) != 0 {
+		t.Fatalf("transaction chain: %+v", report)
+	}
 	if _, err = db.Exec("DELETE FROM ifrs_ledgers WHERE id = 4"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +89,20 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	report = check(1, 2)
 	if report.Checked != 4 || report.MismatchID != 2 || report.ExpectedHash == "" || report.StoredHash == "" || report.ExpectedHash == report.StoredHash {
 		t.Fatalf("tampered chain: %+v", report)
+	}
+	if _, err = db.Exec("DELETE FROM ifrs_ledgers WHERE id < 5"); err != nil {
+		t.Fatal(err)
+	}
+	report = check(1, 1)
+	if report.Checked != 1 || report.MismatchID != 0 || len(report.Gaps) != 1 || report.Gaps[0] != (CompatChainGap{1, 4}) {
+		t.Fatalf("leading gap: %+v", report)
+	}
+	if _, err = db.Exec("UPDATE ifrs_ledgers SET id = 12 WHERE id = 5"); err != nil {
+		t.Fatal(err)
+	}
+	report = check(10, 1)
+	if report.Checked != 1 || report.MismatchID != 0 || len(report.Gaps) != 1 || report.Gaps[0] != (CompatChainGap{10, 11}) {
+		t.Fatalf("leading gap from requested start: %+v", report)
 	}
 }
 

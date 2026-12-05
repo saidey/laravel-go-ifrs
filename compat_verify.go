@@ -27,6 +27,11 @@ type CompatChainReport struct {
 	Gaps                     []CompatChainGap
 }
 
+// CompatQueryer reads ledger pages from a database, transaction, or connection.
+type CompatQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // VerifyCompatLedgerRows verifies ordered rows using eloquent-ifrs (MIT) hashing.
 // predecessor, when non-nil, is the row immediately before the requested range;
 // only its ID and stored hash are used. Rows must have strictly increasing IDs.
@@ -58,9 +63,11 @@ func VerifyCompatLedgerRows(rows []CompatLedgerStoredRow, opts CompatHashOptions
 }
 
 // VerifyCompatLedgerChain checks rows from fromID onward in pages of limit rows.
-// limit must be between 1 and 1000. The database is only read; callers needing
-// a consistent view during concurrent writes should provide an isolated snapshot.
-func VerifyCompatLedgerChain(ctx context.Context, db *sql.DB, dialect string, opts CompatHashOptions, appKey string, fromID, limit int64) (CompatChainReport, error) {
+// limit must be between 1 and 1000. For a consistent result over a live ledger,
+// pass a read-only *sql.Tx at REPEATABLE READ or higher. For MySQL use START
+// TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY; for PostgreSQL use BEGIN
+// ISOLATION LEVEL REPEATABLE READ READ ONLY. This function opens no transaction.
+func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect string, opts CompatHashOptions, appKey string, fromID, limit int64) (CompatChainReport, error) {
 	var report CompatChainReport
 	if fromID < 1 || limit < 1 || limit > 1000 {
 		return report, fmt.Errorf("ifrs: invalid ledger start ID or page limit")
@@ -120,6 +127,9 @@ func VerifyCompatLedgerChain(ctx context.Context, db *sql.DB, dialect string, op
 			page = page[1:]
 		}
 		if len(page) > 0 {
+			if prev == nil && page[0].ID > fromID {
+				report.Gaps = append(report.Gaps, CompatChainGap{fromID, page[0].ID - 1})
+			}
 			part, err := VerifyCompatLedgerRows(page, opts, appKey, prev)
 			if err != nil {
 				return report, err
