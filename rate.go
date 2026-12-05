@@ -14,7 +14,9 @@ import (
 type Rate int64
 
 var (
-	ErrInvalidRate    = errors.New("ifrs: invalid rate")
+	// ErrInvalidRate indicates that a rate is invalid or not positive.
+	ErrInvalidRate = errors.New("ifrs: invalid rate")
+	// ErrInvalidDecimal indicates that a decimal or its requested precision is invalid.
 	ErrInvalidDecimal = errors.New("ifrs: invalid decimal")
 	ratePattern       = regexp.MustCompile(`^[0-9]+(?:\.[0-9]{1,8})?$`)
 	decimalPattern    = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)

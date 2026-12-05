@@ -33,10 +33,13 @@ func TestRates(t *testing.T) {
 	if _, err := ifrs.ParseRate("92233720368.54775808"); !errors.Is(err, ifrs.ErrOverflow) {
 		t.Fatal(err)
 	}
-	for _, s := range []string{`null`, `1`, `true`, `"0"`} {
-		var r ifrs.Rate
+	for _, s := range []string{`null`, `1`, `true`, `"0"`, `"invalid"`, `"1`} {
+		r := ifrs.Rate(123456789)
 		if err := json.Unmarshal([]byte(s), &r); err == nil {
 			t.Fatalf("accepted %s", s)
+		}
+		if r != 123456789 {
+			t.Fatalf("%s changed receiver to %v", s, r)
 		}
 	}
 }
@@ -62,17 +65,31 @@ func TestMulRateVectors(t *testing.T) {
 		}
 	}
 	for _, a := range []ifrs.Amount{math.MaxInt64, math.MinInt64} {
+		got, err := a.MulRate(ifrs.Rate(100000000))
+		if err != nil || got != a {
+			t.Errorf("%d at rate 1: got %d, error %v", a, got, err)
+		}
 		if _, err := a.MulRate(ifrs.Rate(200000000)); !errors.Is(err, ifrs.ErrOverflow) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := ifrs.Amount(1).MulRate(0); !errors.Is(err, ifrs.ErrInvalidRate) {
-		t.Fatal(err)
+	for _, v := range []struct{ amount, rate int64 }{
+		{100000002, 9223371852387338760},
+		{-100000002, 9223371852387338761},
+	} {
+		if _, err := ifrs.Amount(v.amount).MulRate(ifrs.Rate(v.rate)); !errors.Is(err, ifrs.ErrOverflow) {
+			t.Errorf("%v: expected rounding overflow, got %v", v, err)
+		}
+	}
+	for _, r := range []ifrs.Rate{0, -1} {
+		if _, err := ifrs.Amount(1).MulRate(r); !errors.Is(err, ifrs.ErrInvalidRate) {
+			t.Fatal(err)
+		}
 	}
 }
 
 func TestRoundHalfUp(t *testing.T) {
-	for _, v := range [][3]string{{"0.00005", "4", "0.0001"}, {"-0.00005", "4", "-0.0001"}, {"0.00004999", "4", "0.0000"}, {"-9.99", "0", "-10"}, {"0001.2", "4", "1.2000"}, {"-0.001", "2", "0.00"}} {
+	for _, v := range [][3]string{{"0.00005", "4", "0.0001"}, {"-0.00005", "4", "-0.0001"}, {"0.00004999", "4", "0.0000"}, {"-9.99", "0", "-10"}, {"0001.2", "4", "1.2000"}, {"-0.001", "2", "0.00"}, {"-0.00", "4", "0.0000"}, {"0001.23455", "4", "1.2346"}, {"9223372036854775808.12345", "4", "9223372036854775808.1235"}, {"9.99995", "4", "10.0000"}, {"-999999999999999999999.99995", "4", "-1000000000000000000000.0000"}} {
 		places := 4
 		if v[1] == "0" {
 			places = 0
