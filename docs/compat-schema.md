@@ -1,6 +1,6 @@
 # Eloquent IFRS compatibility schema
 
-Compatibility mode reads and writes an existing [eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs) database in place; native mode remains the default. This schema is derived from eloquent-ifrs (MIT). The host owns the users table.
+This release provides a compatible schema description and DDL generator, `CompatMigrations`, derived from [eloquent-ifrs](https://github.com/ekmungai/eloquent-ifrs) (MIT). `CompatMigrations` returns raw `CREATE TABLE` SQL and is not wired into the native migrator. Runtime reading and writing of an existing eloquent-ifrs database, including posting, reports, hash chain, and soft deletes, is planned future work. The host owns the users table.
 
 The user table name and user ID type are compatibility options: integer, bigint, or uuid. Upstream resolves the table from App\Models\User, falling back to users; its newly created users table uses unsigned bigint IDs. Recycled-object user_id and recyclable_id follow that ID type, with signedness shown below. The upstream table prefix defaults to ifrs_.
 
@@ -347,7 +347,7 @@ Indexes and unique keys: primary key id; no other explicit indexes or unique key
 | `2021_09_10_120836_add_compound_vat_column.php` | Add line item compound_vat. |
 | `2024_13_02_180135_add_transaction_attachments_columns.php` | Add transaction attachment_id and attachment_type. |
 
-## Semantics still to port
+## Planned: runtime compatibility
 
 - Hash chain.
 - Ordering.

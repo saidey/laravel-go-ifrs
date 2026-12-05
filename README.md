@@ -85,6 +85,7 @@ Amounts have exactly four decimal places and use scaled signed integers in stora
 ## Implemented
 
 - Laravel package registration and migrations.
+- [Eloquent IFRS-compatible schema description and DDL generator](docs/compat-schema.md); runtime compatibility is planned.
 - Independent entities, one reporting currency per entity, and all 18 upstream account type names.
 - Explicit account codes, unique within each entity.
 - Non-overlapping reporting periods and a posting lock when a period closes.
