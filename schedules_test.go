@@ -3,10 +3,17 @@ package ifrs_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	ifrs "github.com/saidey/laravel-go-ifrs"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 )
 
 type scheduleFixture struct {
@@ -592,5 +599,62 @@ func TestSchedulesBeforeClosingMigration(t *testing.T) {
 	aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-12-31", nil)
 	if err != nil || aging.Total != amount(t, "110") {
 		t.Fatalf("AgingSchedule = %+v, %v", aging, err)
+	}
+}
+
+func TestAgingScheduleManyTransactionsQueryBudget(t *testing.T) {
+	url := os.Getenv("IFRS_TEST_DATABASE_URL")
+	if url == "" {
+		url = "sqlite:" + filepath.ToSlash(filepath.Join(t.TempDir(), "aging.sqlite"))
+	}
+	var mu sync.Mutex
+	queries := 0
+	conn, err := db.Open(db.Config{URL: url, Listener: func(_ context.Context, _ db.ExecutedQuery) { mu.Lock(); queries++; mu.Unlock() }}, sqlite.Driver, postgres.Driver, mysql.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(context.Background())
+	if _, err := (db.Migrator{DB: conn, Migrations: ifrs.Migrations()}).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f := setupSchedules(t, ctx)
+	third, err := f.ledger.CreateAccount(ctx, "1102", "Third Receivable", ifrs.Receivable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := []ifrs.Account{f.receivable, f.receivable2, third}
+	expected := make(map[int64]ifrs.Amount)
+	for i := 0; i < 5000; i++ {
+		account := accounts[i%len(accounts)]
+		postScheduleTxn(t, f.ledger, ctx, ifrs.ClientInvoice, account.ID, f.revenue.ID, fmt.Sprintf("many-%d", i), "2026-11-30", "1.0001", true)
+		expected[account.ID] += amount(t, "1.0001")
+	}
+	mu.Lock()
+	queries = 0
+	mu.Unlock()
+	aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-12-31", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotQueries := queries
+	mu.Unlock()
+	if gotQueries > 15 {
+		t.Fatalf("aging used %d queries, want at most 15", gotQueries)
+	}
+	if len(aging.Accounts) != len(accounts) {
+		t.Fatalf("got %d accounts", len(aging.Accounts))
+	}
+	var total ifrs.Amount
+	for _, account := range aging.Accounts {
+		want := expected[account.Account.ID]
+		if account.Total != want || account.Balances["31 - 90 days"] != want {
+			t.Fatalf("account %d: %+v, want %s", account.Account.ID, account, want)
+		}
+		total += want
+	}
+	if aging.Total != total || aging.Balances["31 - 90 days"] != total {
+		t.Fatalf("aging = %+v, want %s", aging, total)
 	}
 }

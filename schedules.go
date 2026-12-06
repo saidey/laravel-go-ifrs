@@ -466,8 +466,7 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			UnclearedAmount Amount `db:"uncleared_amount"`
 		}
 
-		var balBuckets []bucketRow
-		err = db.Table("ifrs_balances as b").
+		balanceQuery := db.Table("ifrs_balances as b").
 			JoinOn("ifrs_accounts as acc", func(q *db.Query) *db.Query {
 				return q.WhereColumn("acc.id", "=", "b.account_id").
 					WhereColumn("acc.entity_id", "=", "b.entity_id").
@@ -483,10 +482,7 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			GroupBy("b.account_id", "b.date").
 			OrderBy("b.account_id").
 			OrderBy("b.date").
-			GetInto(tx, &balBuckets)
-		if err != nil {
-			return err
-		}
+			Limit(1000)
 
 		hasClosing, err := schema.HasTable(tx, "ifrs_closing_transactions")
 		if err != nil {
@@ -494,6 +490,8 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 		}
 		clearedSub := l.clearedByTransactionSubquery(asAt, period.Start, accountType, 0)
 		type agingTxnRow struct {
+			JournalID      int64  `db:"journal_id"`
+			EntryID        int64  `db:"entry_id"`
 			AccountID      int64  `db:"account_id"`
 			Date           string `db:"date"`
 			OriginalAmount Amount `db:"original_amount"`
@@ -501,7 +499,6 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			ClearedAmount  Amount `db:"cleared_amount"`
 			Rate           Rate   `db:"rate"`
 		}
-		var txnRows []agingTxnRow
 		query := db.Table("ifrs_journals as j").
 			JoinOn("ifrs_accounts as acc", func(q *db.Query) *db.Query {
 				return q.WhereColumn("acc.id", "=", "j.main_account_id").
@@ -525,75 +522,101 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			Where("e."+entryCol, ">", 0).
 			WhereRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") > COALESCE(a.cleared_amount, 0)").
 			SelectRaw("j.main_account_id AS account_id").
+			SelectRaw("j.id AS journal_id, e.id AS entry_id").
 			Select("j.date").
 			SelectRaw("e." + entryCol + " AS original_amount").
 			SelectRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") AS foreign_amount").
 			SelectRaw("COALESCE(a.cleared_amount, 0) AS cleared_amount").
 			SelectRaw("COALESCE(er.rate, 100000000) AS rate").
 			OrderBy("j.main_account_id").
-			OrderBy("j.date")
+			OrderBy("j.id").
+			OrderBy("e.id").
+			Limit(1000)
 		if hasClosing {
 			query = query.WhereRaw("NOT EXISTS (SELECT 1 FROM ifrs_closing_transactions ct WHERE ct.entity_id = j.entity_id AND ct.transaction_id = j.id)")
 		}
-		err = query.GetInto(tx, &txnRows)
-		if err != nil {
-			return err
-		}
-
 		perAccount := make(map[int64]*AgingAccount)
-		accumulate := func(rows []bucketRow) error {
-			for _, row := range rows {
-				if row.UnclearedAmount <= 0 {
-					continue
-				}
-				age, err := calendarAgeDays(row.Date, asAt)
-				if err != nil {
-					return err
-				}
-				bracket := matchAgingBracket(age, normBrackets)
+		accumulate := func(row bucketRow) error {
+			if row.UnclearedAmount <= 0 {
+				return nil
+			}
+			age, err := calendarAgeDays(row.Date, asAt)
+			if err != nil {
+				return err
+			}
+			bracket := matchAgingBracket(age, normBrackets)
 
-				accEntry, ok := perAccount[row.AccountID]
-				if !ok {
-					m := make(map[string]Amount, len(normBrackets))
-					for _, b := range normBrackets {
-						m[b.Name] = 0
-					}
-					accEntry = &AgingAccount{Balances: m}
-					perAccount[row.AccountID] = accEntry
+			accEntry, ok := perAccount[row.AccountID]
+			if !ok {
+				m := make(map[string]Amount, len(normBrackets))
+				for _, b := range normBrackets {
+					m[b.Name] = 0
 				}
-				accEntry.Balances[bracket], err = accEntry.Balances[bracket].Add(row.UnclearedAmount)
-				if err != nil {
-					return err
-				}
-				accEntry.Total, err = accEntry.Total.Add(row.UnclearedAmount)
-				if err != nil {
-					return err
-				}
-				report.Balances[bracket], err = report.Balances[bracket].Add(row.UnclearedAmount)
-				if err != nil {
-					return err
-				}
-				report.Total, err = report.Total.Add(row.UnclearedAmount)
-				if err != nil {
-					return err
-				}
+				accEntry = &AgingAccount{Balances: m}
+				perAccount[row.AccountID] = accEntry
+			}
+			accEntry.Balances[bracket], err = accEntry.Balances[bracket].Add(row.UnclearedAmount)
+			if err != nil {
+				return err
+			}
+			accEntry.Total, err = accEntry.Total.Add(row.UnclearedAmount)
+			if err != nil {
+				return err
+			}
+			report.Balances[bracket], err = report.Balances[bracket].Add(row.UnclearedAmount)
+			if err != nil {
+				return err
+			}
+			report.Total, err = report.Total.Add(row.UnclearedAmount)
+			if err != nil {
+				return err
 			}
 			return nil
 		}
 
-		if err := accumulate(balBuckets); err != nil {
-			return err
-		}
-		txnBuckets := make([]bucketRow, 0, len(txnRows))
-		for _, row := range txnRows {
-			_, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
-			if err != nil {
+		var lastBalance bucketRow
+		for {
+			page := balanceQuery
+			if lastBalance.AccountID != 0 {
+				page = page.WhereRaw("(b.account_id > ? OR (b.account_id = ? AND b.date > ?))", lastBalance.AccountID, lastBalance.AccountID, lastBalance.Date)
+			}
+			var rows []bucketRow
+			if err := page.GetInto(tx, &rows); err != nil {
 				return err
 			}
-			txnBuckets = append(txnBuckets, bucketRow{AccountID: row.AccountID, Date: row.Date, UnclearedAmount: uncleared})
+			for _, row := range rows {
+				if err := accumulate(row); err != nil {
+					return err
+				}
+			}
+			if len(rows) < 1000 {
+				break
+			}
+			lastBalance = rows[len(rows)-1]
 		}
-		if err := accumulate(txnBuckets); err != nil {
-			return err
+		var last agingTxnRow
+		for {
+			page := query
+			if last.EntryID != 0 {
+				page = page.WhereRaw("(j.main_account_id > ? OR (j.main_account_id = ? AND j.id > ?) OR (j.main_account_id = ? AND j.id = ? AND e.id > ?))", last.AccountID, last.AccountID, last.JournalID, last.AccountID, last.JournalID, last.EntryID)
+			}
+			var rows []agingTxnRow
+			if err := page.GetInto(tx, &rows); err != nil {
+				return err
+			}
+			for _, row := range rows {
+				_, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
+				if err != nil {
+					return err
+				}
+				if err := accumulate(bucketRow{AccountID: row.AccountID, Date: row.Date, UnclearedAmount: uncleared}); err != nil {
+					return err
+				}
+			}
+			if len(rows) < 1000 {
+				break
+			}
+			last = rows[len(rows)-1]
 		}
 
 		if len(perAccount) == 0 {
