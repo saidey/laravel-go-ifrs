@@ -254,9 +254,22 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		if journal.Type != "" && (!journal.Type.valid() || journal.MainAccountID <= 0) {
 			return ErrInvalid
 		}
-		mainCount := 0
+		if journal.Type != "" {
+			mainCount := 0
+			for _, line := range journal.Lines {
+				if line.AccountID == journal.MainAccountID {
+					mainCount++
+				}
+			}
+			if mainCount == 0 {
+				return ErrMissingMainAccount
+			}
+			if mainCount > 1 {
+				return ErrDuplicateMainAccount
+			}
+		}
 		seen := make(map[int64]AccountType)
-		for _, line := range journal.Lines {
+		for i, line := range journal.Lines {
 			kind, ok := seen[line.AccountID]
 			if !ok {
 				var account Account
@@ -272,17 +285,13 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 			}
 			if journal.Type != "" {
 				if line.AccountID == journal.MainAccountID {
-					mainCount++
 					if !journal.Type.allowsMain(kind) {
-						return fmt.Errorf("%w: %s", ErrMainAccount, journal.Type)
+						return fmt.Errorf("%w: line %d, allowed types: %s", ErrMainAccount, i+1, journal.Type.allowedTypes(true))
 					}
 				} else if !journal.Type.allowsLine(kind) {
-					return fmt.Errorf("%w: %s", ErrLineAccount, journal.Type)
+					return fmt.Errorf("%w: line %d, allowed types: %s", ErrLineAccount, i+1, journal.Type.allowedTypes(false))
 				}
 			}
-		}
-		if journal.Type != "" && mainCount != 1 {
-			return ErrInvalid
 		}
 		journalID, err = db.Table("ifrs_journals").InsertGetID(tx, db.Values{
 			"entity_id": l.entityID, "period_id": period.ID, "reference": journal.Reference,

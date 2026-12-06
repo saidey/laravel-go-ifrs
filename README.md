@@ -135,3 +135,11 @@ For optional PostgreSQL or MySQL tests, set `IFRS_TEST_DATABASE_URL` to a **dedi
 ## License
 
 [MIT](LICENSE), with the original Eloquent IFRS attribution preserved.
+
+## Upgrading
+
+The account category release changes the exported `Account` and `Journal` structs and is a breaking change. Update callers to use keyed struct literals (for example, `Account{Code: "1000"}` and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
+
+### Rolling back account categories
+
+The migrator has no rollback callback. Back up the database and stop writers before a deliberate rollback. Category assignments will be lost; export them first if they must be restored. Remove the accounts composite foreign key on `(entity_id, category_id)`, then its index, then the `category_id` column. Drop `ifrs_categories` after removing the foreign key, and delete the `2026_12_06_000002_create_categories` record from the migration table so the upgrade can run again. Use your database's schema tools; SQLite requires rebuilding `ifrs_accounts` while preserving its remaining columns, indexes, foreign keys, and data. Check foreign key integrity after the rebuild and restore assignments separately after re-upgrading.

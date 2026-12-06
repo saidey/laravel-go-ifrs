@@ -19,7 +19,7 @@ The PHP package relies on Eloquent models, traits, authentication state, scopes,
 
 Money uses integer ten-thousandths. This matches the precision shown in upstream worked examples without reproducing floating-point calculations. Four-place precision is an initial design choice; quantities, broader rounding policies, and currency-specific precision need separate treatment before adding tax and FX calculation.
 
-Categories are entity-scoped and their types must match assigned accounts. Native category IDs follow the existing integer IFRS keys, an explicit exception to the ordered UUID rule. The default balance sheet and income statement sections are exposed as account-type classification; configurable sections and reports are not implemented.
+Categories are entity-scoped and their types must match assigned accounts. Integer IDs mirror the upstream eloquent-ifrs schema. The default balance sheet and income statement sections are exposed as account-type classification; configurable sections and reports are not implemented.
 
 Every scoped operation carries an entity ID explicitly. Composite foreign keys protect relationships at the database boundary. Entity authorization belongs to the host application. Per-entity locking serializes library writes and period closing; it is a correctness-first baseline that needs benchmarking before supporting large workloads.
 

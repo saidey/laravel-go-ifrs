@@ -1,5 +1,7 @@
 package ifrs
 
+import "strings"
+
 // TransactionType identifies an Eloquent IFRS transaction family.
 type TransactionType string
 
@@ -51,4 +53,15 @@ func (t TransactionType) allowsLine(a AccountType) bool {
 		return true
 	}
 	return false
+}
+
+func (t TransactionType) allowedTypes(main bool) string {
+	types := []AccountType{NonCurrentAsset, ContraAsset, Inventory, Bank, CurrentAsset, Receivable, NonCurrentLiability, Control, CurrentLiability, Payable, Equity, OperatingRevenue, OperatingExpense, NonOperatingRevenue, DirectExpense, OverheadExpense, OtherExpense, Reconciliation}
+	var allowed []string
+	for _, kind := range types {
+		if (main && t.allowsMain(kind)) || (!main && t.allowsLine(kind)) {
+			allowed = append(allowed, string(kind))
+		}
+	}
+	return strings.Join(allowed, ", ")
 }

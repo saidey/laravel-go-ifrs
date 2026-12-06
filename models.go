@@ -3,17 +3,19 @@ package ifrs
 import "errors"
 
 var (
-	ErrInvalid            = errors.New("ifrs: invalid input")
-	ErrNotFound           = errors.New("ifrs: record not found for entity")
-	ErrUnbalanced         = errors.New("ifrs: journal debits must equal credits")
-	ErrPeriodClosed       = errors.New("ifrs: reporting period is closed")
-	ErrPeriodMissing      = errors.New("ifrs: no reporting period covers this date")
-	ErrPeriodOverlap      = errors.New("ifrs: reporting periods overlap")
-	ErrDuplicateReference = errors.New("ifrs: journal reference already posted")
-	ErrCategoryType       = errors.New("ifrs: category type does not match account type")
-	ErrMainAccount        = errors.New("ifrs: invalid main account type")
-	ErrLineAccount        = errors.New("ifrs: invalid line account type")
-	ErrIntegrity          = errors.New("ifrs: ledger integrity violation")
+	ErrInvalid              = errors.New("ifrs: invalid input")
+	ErrNotFound             = errors.New("ifrs: record not found for entity")
+	ErrUnbalanced           = errors.New("ifrs: journal debits must equal credits")
+	ErrPeriodClosed         = errors.New("ifrs: reporting period is closed")
+	ErrPeriodMissing        = errors.New("ifrs: no reporting period covers this date")
+	ErrPeriodOverlap        = errors.New("ifrs: reporting periods overlap")
+	ErrDuplicateReference   = errors.New("ifrs: journal reference already posted")
+	ErrCategoryType         = errors.New("ifrs: category type does not match account type")
+	ErrMissingMainAccount   = errors.New("ifrs: main account missing from lines")
+	ErrDuplicateMainAccount = errors.New("ifrs: main account appears more than once")
+	ErrMainAccount          = errors.New("ifrs: invalid main account type")
+	ErrLineAccount          = errors.New("ifrs: invalid line account type")
+	ErrIntegrity            = errors.New("ifrs: ledger integrity violation")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.

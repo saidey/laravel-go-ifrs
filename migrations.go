@@ -4,6 +4,7 @@ import (
 	"context"
 	"go.laravel.com/db"
 	"go.laravel.com/schema"
+	"slices"
 )
 
 // Migrations returns fresh migration definitions for Laravel's migrator.
@@ -72,16 +73,57 @@ func createTables(ctx context.Context) error {
 }
 
 func createCategories(ctx context.Context) error {
-	if err := schema.Create(ctx, "ifrs_categories", func(t *schema.Blueprint) {
-		t.ID()
-		t.ForeignID("entity_id").References("ifrs_entities", "id")
-		t.String("name").Length(200)
-		t.String("type").Length(32)
-		t.Unique("entity_id", "id")
-	}); err != nil {
+	exists, err := schema.HasTable(ctx, "ifrs_categories")
+	if err != nil {
 		return err
 	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_categories", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.String("name").Length(200)
+			t.String("type").Length(32)
+		}); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasUnique(ctx, "ifrs_categories", "entity_id", "id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_categories", func(t *schema.Blueprint) { t.Unique("entity_id", "id") }); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasColumn(ctx, "ifrs_accounts", "category_id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) { t.ForeignID("category_id").Nullable() }); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasIndex(ctx, "ifrs_accounts", "entity_id", "category_id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) { t.Index("entity_id", "category_id") }); err != nil {
+			return err
+		}
+	}
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, "ifrs_accounts")
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if slices.Equal(key.Columns, []string{"entity_id", "category_id"}) && key.ForeignTable == "ifrs_categories" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
+			return nil
+		}
+	}
 	return schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) {
-		t.ForeignID("category_id").Nullable().References("ifrs_categories", "id")
+		t.Foreign("entity_id", "category_id").References("ifrs_categories", "entity_id", "id")
 	})
 }
