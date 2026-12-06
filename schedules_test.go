@@ -509,3 +509,70 @@ func TestSchedulesReportingCurrency(t *testing.T) {
 		t.Fatalf("expected USD 125.00 in current, got currency=%s current=%s", aging.Currency, aging.Balances["current"])
 	}
 }
+
+// TestSchedulesPostAsAtClearances verifies that clearances dated after asAt do
+// not reduce asAt balances, while appearing as cleared at a later asAt.
+func TestSchedulesPostAsAtClearances(t *testing.T) {
+	ctx := database(t, false)
+	f := setupSchedules(t, ctx)
+
+	invFull := postScheduleTxn(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, "IN-POST-1", "2026-11-10", "100.00", true)
+	invPart := postScheduleTxn(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, "IN-POST-2", "2026-11-15", "200.00", true)
+
+	// Partial clearance on/before asAt.
+	rcptBefore := postScheduleTxn(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, "RC-PRE-1", "2026-11-20", "50.00", false)
+	assignTxn(t, f.ledger, ctx, rcptBefore, invPart, "2026-11-20", "50.00")
+
+	// Full and remaining clearances dated after asAt (2026-11-30).
+	rcptAfter1 := postScheduleTxn(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, "RC-POST-1", "2026-12-05", "100.00", false)
+	assignTxn(t, f.ledger, ctx, rcptAfter1, invFull, "2026-12-05", "100.00")
+	rcptAfter2 := postScheduleTxn(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, "RC-POST-2", "2026-12-10", "150.00", false)
+	assignTxn(t, f.ledger, ctx, rcptAfter2, invPart, "2026-12-10", "150.00")
+
+	// At 2026-11-30, post-asAt clearances must be excluded.
+	schedBefore, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, "2026-11-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedBefore.Transactions) != 2 {
+		t.Fatalf("expected 2 outstanding transactions at 2026-11-30, got %d", len(schedBefore.Transactions))
+	}
+	if schedBefore.Transactions[0].ID != invFull ||
+		schedBefore.Transactions[0].ClearedAmount != 0 ||
+		schedBefore.Transactions[0].UnclearedAmount != amount(t, "100.00") {
+		t.Fatalf("unexpected invFull at 2026-11-30: %+v", schedBefore.Transactions[0])
+	}
+	if schedBefore.Transactions[1].ID != invPart ||
+		schedBefore.Transactions[1].ClearedAmount != amount(t, "50.00") ||
+		schedBefore.Transactions[1].UnclearedAmount != amount(t, "150.00") {
+		t.Fatalf("unexpected invPart at 2026-11-30: %+v", schedBefore.Transactions[1])
+	}
+	if schedBefore.Balances.UnclearedAmount != amount(t, "250.00") {
+		t.Fatalf("expected total uncleared 250.00 at 2026-11-30, got %s", schedBefore.Balances.UnclearedAmount)
+	}
+
+	agingBefore, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-11-30", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agingBefore.Total != amount(t, "250.00") || agingBefore.Balances["current"] != amount(t, "250.00") {
+		t.Fatalf("expected aging total 250.00 in current at 2026-11-30, got total=%s current=%s", agingBefore.Total, agingBefore.Balances["current"])
+	}
+
+	// At 2026-12-15, both invoices are fully cleared.
+	schedAfter, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, "2026-12-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedAfter.Transactions) != 0 || schedAfter.Balances.UnclearedAmount != 0 {
+		t.Fatalf("expected 0 outstanding transactions at 2026-12-15, got %d (uncleared=%s)", len(schedAfter.Transactions), schedAfter.Balances.UnclearedAmount)
+	}
+
+	agingAfter, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-12-15", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agingAfter.Accounts) != 0 || agingAfter.Total != 0 {
+		t.Fatalf("expected empty aging at 2026-12-15, got accounts=%d total=%s", len(agingAfter.Accounts), agingAfter.Total)
+	}
+}

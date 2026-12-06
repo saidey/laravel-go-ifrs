@@ -186,12 +186,13 @@ func calendarAgeDays(itemDate, asAt string) (int, error) {
 	return int(to.Sub(from).Hours() / 24), nil
 }
 
-func (l *Ledger) clearedByTransactionSubquery() *db.Query {
+func (l *Ledger) clearedByTransactionSubquery(asAt string) *db.Query {
 	return db.Table("ifrs_assignments").
 		Select("cleared_id").
 		SelectRaw("SUM(amount) AS cleared_amount").
 		WhereEq("entity_id", l.entityID).
 		WhereEq("cleared_type", ClearedTransaction).
+		Where("date", "<=", asAt).
 		GroupBy("cleared_id")
 }
 
@@ -295,7 +296,7 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			typeStrs[i] = string(t)
 		}
 
-		clearedSub := l.clearedByTransactionSubquery()
+		clearedSub := l.clearedByTransactionSubquery(asAt)
 		var txnRows []txnRow
 		err = db.Table("ifrs_journals as j").
 			JoinOn("ifrs_entries as e", func(q *db.Query) *db.Query {
@@ -450,7 +451,7 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			return err
 		}
 
-		clearedSub := l.clearedByTransactionSubquery()
+		clearedSub := l.clearedByTransactionSubquery(asAt)
 		var txnBuckets []bucketRow
 		err = db.Table("ifrs_journals as j").
 			JoinOn("ifrs_accounts as acc", func(q *db.Query) *db.Query {
@@ -536,12 +537,12 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			return nil
 		}
 
-		ids := make([]int64, 0, len(perAccount))
-		for id := range perAccount {
-			ids = append(ids, id)
-		}
 		var accounts []Account
-		if err := l.scope("ifrs_accounts").WhereIn("id", ids).OrderBy("code").OrderBy("id").GetInto(tx, &accounts); err != nil {
+		if err := l.scope("ifrs_accounts").
+			WhereEq("type", string(accountType)).
+			OrderBy("code").
+			OrderBy("id").
+			GetInto(tx, &accounts); err != nil {
 			return err
 		}
 		for _, acc := range accounts {
