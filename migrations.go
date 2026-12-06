@@ -18,6 +18,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000005_add_fx_posting_columns", Run: addFXPostingColumns},
 		{Name: "2026_12_06_000006_create_vats", Run: createVats},
 		{Name: "2026_12_06_000003_create_balances", Run: createBalances},
+		{Name: "2026_12_06_000008_reporting_period_lifecycle", Run: updateReportingPeriods},
 	}
 }
 
@@ -469,6 +470,80 @@ func createBalances(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func updateReportingPeriods(ctx context.Context) error {
+	exists, err := schema.HasColumn(ctx, "ifrs_entities", "year_start")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_entities", func(t *schema.Blueprint) {
+			t.Integer("year_start").Default(1)
+		}); err != nil {
+			return err
+		}
+	}
+
+	type periodCol struct {
+		name string
+		add  func(*schema.Blueprint)
+	}
+	cols := []periodCol{
+		{"calendar_year", func(t *schema.Blueprint) { t.Integer("calendar_year").Nullable() }},
+		{"period_count", func(t *schema.Blueprint) { t.Integer("period_count").Default(0) }},
+		{"status", func(t *schema.Blueprint) { t.String("status").Length(16).Default(string(PeriodOpen)) }},
+		{"closing_date", func(t *schema.Blueprint) { t.String("closing_date").Length(10).Nullable() }},
+	}
+	for _, col := range cols {
+		exists, err = schema.HasColumn(ctx, "ifrs_periods", col.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := schema.Alter(ctx, "ifrs_periods", col.add); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := db.Table("ifrs_periods").
+		WhereEq("closed", true).
+		WhereEq("status", string(PeriodOpen)).
+		Update(ctx, db.Values{"status": string(PeriodClosed)}); err != nil {
+		return err
+	}
+
+	var periods []Period
+	if err := db.Table("ifrs_periods").OrderBy("entity_id").OrderBy("id").GetInto(ctx, &periods); err != nil {
+		return err
+	}
+	maxCount := make(map[int64]int)
+	for _, p := range periods {
+		if p.PeriodCount > maxCount[p.EntityID] {
+			maxCount[p.EntityID] = p.PeriodCount
+		}
+	}
+	for _, p := range periods {
+		if p.PeriodCount == 0 {
+			next := maxCount[p.EntityID] + 1
+			maxCount[p.EntityID] = next
+			if _, err := db.Table("ifrs_periods").WhereEq("id", p.ID).Update(ctx, db.Values{"period_count": next}); err != nil {
+				return err
+			}
+		}
+	}
+
+	exists, err = schema.HasUnique(ctx, "ifrs_periods", "entity_id", "calendar_year")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return schema.Alter(ctx, "ifrs_periods", func(t *schema.Blueprint) {
+			t.Unique("entity_id", "calendar_year")
+		})
 	}
 	return nil
 }

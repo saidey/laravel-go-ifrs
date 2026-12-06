@@ -84,6 +84,17 @@ To apply VAT, create rates with `CreateVAT(ctx, code, name, rate, accountID)` (p
 
 To record an opening balance for a balance-sheet account in a reporting period, call `ledger.CreateBalance`. Income-statement accounts, negative amounts, invalid balance or transaction types, and dates after the period start are rejected. Query `ledger.OpeningBalance(ctx, accountID, year)`, `ledger.CurrentBalance(ctx, accountID, from, to)`, and `ledger.ClosingBalance(ctx, accountID, date)` for signed net balances (debits positive, credits negative) in the entity's reporting currency; foreign-currency balances will be added with FX.
 
+## Reporting periods
+
+Entities default to a January fiscal year (`year_start = 1`); call `ledger.SetYearStart(ctx, month)` (`1..12`) to configure a different fiscal-year start month. Use `ledger.OpenFiscalYear(ctx, calendarYear)` to open a unique `(entity_id, calendar_year)` period with sequential `period_count`, or `ledger.OpenPeriod(ctx, start, end)` for custom non-overlapping `[start, end)` spans. `FiscalYear`, `FiscalPeriodStart`, and `FiscalPeriodEnd` compute fiscal-year boundaries for any date and `year_start` month, while `ledger.PeriodByYear` and `ledger.PeriodForDate` look up persisted periods.
+
+Periods follow the `OPEN` → `ADJUSTING` → `CLOSED` lifecycle via `AdjustPeriod`, `ClosePeriod`, `ReopenPeriod`, and `TransitionPeriod`:
+
+- `OPEN` allows all transaction types and untyped general journals.
+- `ADJUSTING` allows only `JournalEntry` (`JN`) and untyped general journals, returning `ErrPeriodAdjusting` for other transaction types.
+- `CLOSED` refuses all postings with `ErrPeriodClosed`.
+- Invalid status transitions (such as `CLOSED` → `ADJUSTING`) return `ErrInvalidPeriodStatus`.
+
 ## Exchange rates
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
@@ -106,7 +117,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Optional transaction-specific account checks and default statement section classification.
 - Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
 - Entity-scoped VAT rates (`ifrs_vats`), applied VAT records (`ifrs_applied_vats`), exclusive/inclusive/compound line VAT calculation, and VAT ledger rows.
-- Non-overlapping reporting periods and a posting lock when a period closes.
+- Non-overlapping reporting periods, fiscal-year identity (`calendar_year`, `period_count`, entity `year_start`), `OPEN`/`ADJUSTING`/`CLOSED` lifecycle with reopen, and posting guards (`ErrPeriodAdjusting`, `ErrPeriodClosed`).
 - Balanced general journals with multiple debit and credit lines.
 - Atomic journal and entry persistence through Laravel's database transaction context.
 - Entity-scoped references that reject duplicate posts with `ErrDuplicateReference`.
@@ -131,7 +142,8 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
 | Opening balances and account balance queries | Initial implementation (reporting currency; foreign balances come with FX) |
-| Adjusting periods and year-end closing | Planned |
+| Reporting period status lifecycle (`OPEN`, `ADJUSTING`, `CLOSED`, reopen) | Initial implementation |
+| Closing entries and year-end retained earnings | Planned |
 | Balance sheet, income statement, cash flow, account statements/schedules | Planned |
 | Ledger tamper detection, audit and repair workflows | Planned |
 | PHP database import and migration tooling | Planned |
@@ -155,7 +167,13 @@ For optional PostgreSQL or MySQL tests, set `IFRS_TEST_DATABASE_URL` to a **dedi
 
 ## Upgrading
 
-The account category, FX posting, and VAT releases add fields to the exported `Account`, `Journal`, and `Line` structs (`Account.CategoryID`, `Account.CurrencyID`, `Journal.Type`, `Journal.MainAccountID`, `Journal.CurrencyID`, `Journal.ExchangeRateID`, `Line.VATIDs`, `Line.VATInclusive`, `Line.CompoundVAT`). Update callers to use keyed struct literals (for example, `Account{Code: "1000"}`, `Line{AccountID: bank.ID, Debit: value}`, and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
+The account category, FX posting, VAT, and reporting period lifecycle releases add fields to the exported `Entity`, `Period`, `Account`, `Journal`, and `Line` structs (`Entity.YearStart`, `Period.CalendarYear`, `Period.PeriodCount`, `Period.Status`, `Period.ClosingDate`, `Account.CategoryID`, `Account.CurrencyID`, `Journal.Type`, `Journal.MainAccountID`, `Journal.CurrencyID`, `Journal.ExchangeRateID`, `Line.VATIDs`, `Line.VATInclusive`, `Line.CompoundVAT`). Update callers to use keyed struct literals (for example, `Account{Code: "1000"}`, `Line{AccountID: bank.ID, Debit: value}`, and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
+
+### Reporting period lifecycle (`2026_12_06_000008_reporting_period_lifecycle`)
+
+The retryable migration `2026_12_06_000008_reporting_period_lifecycle` adds `year_start` to `ifrs_entities` and `calendar_year`, `period_count`, `status`, and `closing_date` to `ifrs_periods`, backfills `status = 'CLOSED'` for existing closed periods, and enforces `UNIQUE(entity_id, calendar_year)` when `calendar_year` is set.
+
+Backward compatibility with the earlier date-span closed lock is preserved: `OpenPeriod(ctx, start, end)` continues to create custom `[start, end)` spans with `calendar_year = NULL`, and `ClosePeriod(ctx, periodID)` remains idempotent when called on an already-closed period (use `TransitionPeriod` for strict state-transition errors).
 
 ### Rolling back account categories
 

@@ -10,8 +10,11 @@ var (
 	ErrNotFound                   = errors.New("ifrs: record not found for entity")
 	ErrUnbalanced                 = errors.New("ifrs: journal debits must equal credits")
 	ErrPeriodClosed               = errors.New("ifrs: reporting period is closed")
+	ErrPeriodAdjusting            = errors.New("ifrs: adjusting reporting period only accepts journal entries")
 	ErrPeriodMissing              = errors.New("ifrs: no reporting period covers this date")
 	ErrPeriodOverlap              = errors.New("ifrs: reporting periods overlap")
+	ErrPeriodDuplicate            = errors.New("ifrs: reporting period already exists for calendar year")
+	ErrInvalidPeriodStatus        = errors.New("ifrs: invalid reporting period status transition")
 	ErrDuplicateReference         = errors.New("ifrs: journal reference already posted")
 	ErrDuplicateCurrency          = errors.New("ifrs: currency code already exists for entity")
 	ErrExchangeRateOverlap        = errors.New("ifrs: exchange rates overlap")
@@ -72,11 +75,13 @@ func (t AccountType) valid() bool {
 }
 
 // Entity is an independent set of books. Currency is its reporting currency.
+// YearStart is the 1-based fiscal year start month (1 = January).
 type Entity struct {
 	DeletedAt *time.Time `json:"deleted_at"`
 	ID        int64      `json:"id"`
 	Name      string     `json:"name"`
 	Currency  string     `json:"currency"`
+	YearStart int        `json:"year_start"`
 }
 
 // Currency is an entity-scoped currency definition.
@@ -121,14 +126,35 @@ type Account struct {
 	CurrencyID *int64      `json:"currency_id"`
 }
 
+// PeriodStatus represents the lifecycle state of a reporting period.
+type PeriodStatus string
+
+const (
+	PeriodOpen      PeriodStatus = "OPEN"
+	PeriodAdjusting PeriodStatus = "ADJUSTING"
+	PeriodClosed    PeriodStatus = "CLOSED"
+)
+
+func (s PeriodStatus) valid() bool {
+	switch s {
+	case PeriodOpen, PeriodAdjusting, PeriodClosed:
+		return true
+	}
+	return false
+}
+
 // Period covers Start through the day before End. Dates use YYYY-MM-DD.
 type Period struct {
-	DeletedAt *time.Time `json:"deleted_at"`
-	ID        int64      `json:"id"`
-	EntityID  int64      `json:"entity_id"`
-	Start     string     `json:"start"`
-	End       string     `json:"end"`
-	Closed    bool       `json:"closed"`
+	DeletedAt    *time.Time   `json:"deleted_at"`
+	ID           int64        `json:"id"`
+	EntityID     int64        `json:"entity_id"`
+	CalendarYear *int         `json:"calendar_year,omitempty"`
+	PeriodCount  int          `json:"period_count"`
+	Start        string       `json:"start"`
+	End          string       `json:"end"`
+	Status       PeriodStatus `json:"status"`
+	ClosingDate  *string      `json:"closing_date,omitempty"`
+	Closed       bool         `json:"closed"`
 }
 
 // BalanceType identifies whether an opening balance is a debit or credit.

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"go.laravel.com/db"
+	"go.laravel.com/schema"
 )
 
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
@@ -25,7 +26,7 @@ func CreateEntity(ctx context.Context, name, currency string) (Entity, error) {
 	if err != nil {
 		return Entity{}, err
 	}
-	return Entity{ID: id, Name: name, Currency: currency}, nil
+	return Entity{ID: id, Name: name, Currency: currency, YearStart: 1}, nil
 }
 
 // Ledger scopes every operation to an explicitly selected entity. It is safe to
@@ -216,13 +217,27 @@ func (l *Ledger) OpenPeriod(ctx context.Context, start, end string) (Period, err
 		if overlaps {
 			return ErrPeriodOverlap
 		}
-		id, err := db.Table("ifrs_periods").InsertGetID(tx, db.Values{
+		values := db.Values{
 			"entity_id": l.entityID, "start": start, "end": end, "closed": false,
-		})
+		}
+		var periodCount int
+		hasLifecycle, err := schema.HasColumn(tx, "ifrs_periods", "status")
 		if err != nil {
 			return err
 		}
-		period = Period{ID: id, EntityID: l.entityID, Start: start, End: end}
+		if hasLifecycle {
+			periodCount, err = l.nextPeriodCount(tx)
+			if err != nil {
+				return err
+			}
+			values["period_count"] = periodCount
+			values["status"] = string(PeriodOpen)
+		}
+		id, err := db.Table("ifrs_periods").InsertGetID(tx, values)
+		if err != nil {
+			return err
+		}
+		period = Period{ID: id, EntityID: l.entityID, PeriodCount: periodCount, Start: start, End: end, Status: PeriodOpen}
 		return nil
 	})
 	if err != nil {
@@ -231,28 +246,36 @@ func (l *Ledger) OpenPeriod(ctx context.Context, start, end string) (Period, err
 	return period, nil
 }
 
-// ClosePeriod prevents further postings. This initial implementation does not
-// generate closing journals, carry forward balances, or support adjusting mode.
+// ClosePeriod prevents further postings. Calling ClosePeriod on an already
+// closed period is a no-op for backward compatibility; use TransitionPeriod
+// for strict state-transition errors. This slice does not generate closing
+// journals or carry forward balances.
 func (l *Ledger) ClosePeriod(ctx context.Context, periodID int64) error {
+	if periodID <= 0 {
+		return ErrInvalid
+	}
 	return db.Transaction(ctx, func(tx context.Context) error {
 		if _, err := l.lock(tx); err != nil {
 			return err
 		}
-		count, err := l.scope("ifrs_periods").WhereEq("id", periodID).Update(tx, db.Values{"closed": true})
+		var period Period
+		err := l.scope("ifrs_periods").WhereEq("id", periodID).FirstInto(tx, &period)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		// MySQL may report zero changed rows when already closed.
-		if count == 0 {
-			exists, err := l.scope("ifrs_periods").WhereEq("id", periodID).Exists(tx)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				return ErrNotFound
-			}
+		if effectivePeriodStatus(period) == PeriodClosed {
+			return nil
 		}
-		return nil
+		today := time.Now().UTC().Format(time.DateOnly)
+		_, err = l.scope("ifrs_periods").WhereEq("id", periodID).Update(tx, db.Values{
+			"status":       string(PeriodClosed),
+			"closed":       true,
+			"closing_date": today,
+		})
+		return err
 	})
 }
 
@@ -331,8 +354,12 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		if err != nil {
 			return err
 		}
-		if period.Closed {
+		status := effectivePeriodStatus(period)
+		if status == PeriodClosed {
 			return ErrPeriodClosed
+		}
+		if status == PeriodAdjusting && journal.Type != "" && journal.Type != JournalEntry {
+			return ErrPeriodAdjusting
 		}
 		if journal.Type == "" && journal.MainAccountID != 0 {
 			return ErrInvalid
