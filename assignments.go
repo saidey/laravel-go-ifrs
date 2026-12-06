@@ -4,10 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"go.laravel.com/db"
-	"go.laravel.com/numeric"
 )
 
 type journalHeader struct {
@@ -88,7 +86,7 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, journalID int64) (
 
 func (l *Ledger) sumAssignments(tx context.Context, column string, journalID int64) (Amount, error) {
 	type amountRow struct {
-		Amount numeric.Decimal `db:"amount"`
+		Amount Amount `db:"amount"`
 	}
 	query := l.scope("ifrs_assignments").WhereEq(column, journalID)
 	if column == "cleared_id" {
@@ -100,11 +98,8 @@ func (l *Ledger) sumAssignments(tx context.Context, column string, journalID int
 	}
 	var total Amount
 	for _, row := range rows {
-		amt, err := ParseAmount(row.Amount.String())
-		if err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrIntegrity, err)
-		}
-		total, err = total.Add(amt)
+		var err error
+		total, err = total.Add(row.Amount)
 		if err != nil {
 			return 0, err
 		}
@@ -198,17 +193,13 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 			return ErrOverClearance
 		}
 
-		decimalAmount, err := numeric.Parse(req.Amount.String())
-		if err != nil {
-			return err
-		}
 		id, err := db.Table("ifrs_assignments").InsertGetID(tx, db.Values{
 			"entity_id":      l.entityID,
 			"transaction_id": txn.ID,
 			"cleared_id":     cleared.ID,
 			"cleared_type":   ClearedTransaction,
 			"date":           req.Date,
-			"amount":         decimalAmount,
+			"amount":         req.Amount,
 		})
 		if err != nil {
 			return err

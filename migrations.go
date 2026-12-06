@@ -600,7 +600,8 @@ func createAssignments(ctx context.Context) error {
 			t.ForeignID("cleared_id")
 			t.String("cleared_type").Length(32)
 			t.String("date").Length(10)
-			t.Decimal("amount", 19, 4)
+			// Store scaled integers, so SQLite never coerces money to floating point.
+			t.BigInteger("amount")
 			t.Check("ifrs_assignments_amount", "amount > 0")
 			t.Check("ifrs_assignments_cleared_type", "cleared_type = '"+ClearedTransaction+"'")
 		}); err != nil {

@@ -425,3 +425,33 @@ func TestAssignmentsMigrationUpgradesAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAssignmentsLargeAmountExact(t *testing.T) {
+	ctx := database(t, false)
+	b := setup(t, ctx)
+	rec, err := b.ledger.CreateAccount(ctx, "1100", "Receivable", ifrs.Receivable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exceeds 15 significant digits (2^53 ten-thousandths = 900719925474.0992),
+	// which would lose precision if stored as SQLite REAL via DECIMAL affinity.
+	large := "900719925474.0993"
+	inv := postTyped(t, b.ledger, ctx, ifrs.ClientInvoice, rec.ID, b.revenue.ID, "INV-BIG", large, true)
+	rc := postTyped(t, b.ledger, ctx, ifrs.ClientReceipt, rec.ID, b.bank.ID, "RC-BIG", large, false)
+	if _, err := b.ledger.Assign(ctx, ifrs.AssignmentRequest{
+		TransactionID: rc,
+		ClearedID:     inv,
+		Date:          "2026-12-06",
+		Amount:        amount(t, large),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := b.ledger.ClearedAmount(ctx, inv)
+	if err != nil || cleared != amount(t, large) {
+		t.Fatalf("ClearedAmount = %s, %v; want %s", cleared, err, large)
+	}
+	out, err := b.ledger.Outstanding(ctx, inv)
+	if err != nil || out != 0 {
+		t.Fatalf("Outstanding = %s, %v; want 0", out, err)
+	}
+}
