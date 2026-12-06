@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/schema"
 )
 
 // RecyclableType identifies a native table supported by recycling.
@@ -67,6 +68,22 @@ func checkDeleteGuards(tx context.Context, entityID int64, obj Recyclable) error
 		}
 		if hasEntries {
 			return ErrHangingTransactions
+		}
+		hasBalancesTable, err := schema.HasTable(tx, "ifrs_balances")
+		if err != nil {
+			return err
+		}
+		if hasBalancesTable {
+			hasBalances, err := db.Table("ifrs_balances").
+				WhereEq("entity_id", entityID).
+				WhereEq("account_id", obj.ID).
+				Exists(tx)
+			if err != nil {
+				return err
+			}
+			if hasBalances {
+				return ErrHangingTransactions
+			}
 		}
 	case RecyclableJournal:
 		posted, err := db.Table("ifrs_entries").

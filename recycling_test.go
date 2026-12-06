@@ -85,6 +85,18 @@ func TestRecyclingGuardParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	openingBalanceAcct, err := b.ledger.CreateAccount(ctx, "1030", "Opening Only", ifrs.Bank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ledger.CreateBalance(ctx, ifrs.Balance{
+		AccountID:   openingBalanceAcct.ID,
+		PeriodID:    b.period.ID,
+		BalanceType: ifrs.BalanceDebit,
+		Amount:      amount(t, "100"),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	postedJournalID, err := b.ledger.Post(ctx, b.sale(t, "guard-posted"))
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +144,7 @@ func TestRecyclingGuardParity(t *testing.T) {
 	}{
 		{name: "account without entries allowed", obj: ifrs.Recyclable{Type: ifrs.RecyclableAccount, ID: unusedAcct.ID}},
 		{name: "account with balance refused", obj: ifrs.Recyclable{Type: ifrs.RecyclableAccount, ID: b.bank.ID}, wantErr: ifrs.ErrHangingTransactions},
+		{name: "account with opening balance refused", obj: ifrs.Recyclable{Type: ifrs.RecyclableAccount, ID: openingBalanceAcct.ID}, wantErr: ifrs.ErrHangingTransactions},
 		{name: "account with zero-net entries refused", obj: ifrs.Recyclable{Type: ifrs.RecyclableAccount, ID: balancedAcct.ID}, wantErr: ifrs.ErrHangingTransactions},
 		{name: "unposted journal allowed", obj: ifrs.Recyclable{Type: ifrs.RecyclableJournal, ID: unpostedJournalID}},
 		{name: "posted journal refused", obj: ifrs.Recyclable{Type: ifrs.RecyclableJournal, ID: postedJournalID}, wantErr: ifrs.ErrPostedTransaction},
