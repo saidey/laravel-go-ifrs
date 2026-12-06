@@ -38,3 +38,15 @@ func (t AccountType) StatementSection() (StatementSection, bool) {
 		return "", false
 	}
 }
+
+func (t AccountType) isIncomeStatement() bool {
+	section, ok := t.StatementSection()
+	if !ok {
+		return false
+	}
+	switch section {
+	case OperatingRevenues, NonOperatingRevenues, OperatingExpenses, NonOperatingExpenses:
+		return true
+	}
+	return false
+}

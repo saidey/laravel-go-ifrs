@@ -6,29 +6,34 @@ import (
 )
 
 var (
-	ErrInvalid              = errors.New("ifrs: invalid input")
-	ErrNotFound             = errors.New("ifrs: record not found for entity")
-	ErrUnbalanced           = errors.New("ifrs: journal debits must equal credits")
-	ErrPeriodClosed         = errors.New("ifrs: reporting period is closed")
-	ErrPeriodMissing        = errors.New("ifrs: no reporting period covers this date")
-	ErrPeriodOverlap        = errors.New("ifrs: reporting periods overlap")
-	ErrDuplicateReference   = errors.New("ifrs: journal reference already posted")
-	ErrDuplicateCurrency    = errors.New("ifrs: currency code already exists for entity")
-	ErrExchangeRateOverlap  = errors.New("ifrs: exchange rates overlap")
-	ErrExchangeRateMissing  = errors.New("ifrs: no exchange rate covers this date")
-	ErrInvalidCurrency      = errors.New("ifrs: currency does not match single-currency account")
-	ErrCategoryType         = errors.New("ifrs: category type does not match account type")
-	ErrMissingMainAccount   = errors.New("ifrs: main account missing from lines")
-	ErrDuplicateMainAccount = errors.New("ifrs: main account appears more than once")
-	ErrMainAccount          = errors.New("ifrs: invalid main account type")
-	ErrLineAccount          = errors.New("ifrs: invalid line account type")
-	ErrIntegrity            = errors.New("ifrs: ledger integrity violation")
-	ErrHangingTransactions  = errors.New("ifrs: account has existing transactions or balances")
-	ErrPostedTransaction    = errors.New("ifrs: cannot delete a posted transaction")
-	ErrDestroyed            = errors.New("ifrs: destroyed record cannot be restored")
-	ErrMissingVATAccount    = errors.New("ifrs: positive VAT rate requires a control account")
-	ErrVATAccountType       = errors.New("ifrs: VAT account must be of type CONTROL")
-	ErrVATNotAllowed        = errors.New("ifrs: transaction type does not allow VAT")
+	ErrInvalid                    = errors.New("ifrs: invalid input")
+	ErrNotFound                   = errors.New("ifrs: record not found for entity")
+	ErrUnbalanced                 = errors.New("ifrs: journal debits must equal credits")
+	ErrPeriodClosed               = errors.New("ifrs: reporting period is closed")
+	ErrPeriodMissing              = errors.New("ifrs: no reporting period covers this date")
+	ErrPeriodOverlap              = errors.New("ifrs: reporting periods overlap")
+	ErrDuplicateReference         = errors.New("ifrs: journal reference already posted")
+	ErrDuplicateCurrency          = errors.New("ifrs: currency code already exists for entity")
+	ErrExchangeRateOverlap        = errors.New("ifrs: exchange rates overlap")
+	ErrExchangeRateMissing        = errors.New("ifrs: no exchange rate covers this date")
+	ErrInvalidCurrency            = errors.New("ifrs: currency does not match single-currency account")
+	ErrCategoryType               = errors.New("ifrs: category type does not match account type")
+	ErrMissingMainAccount         = errors.New("ifrs: main account missing from lines")
+	ErrDuplicateMainAccount       = errors.New("ifrs: main account appears more than once")
+	ErrMainAccount                = errors.New("ifrs: invalid main account type")
+	ErrLineAccount                = errors.New("ifrs: invalid line account type")
+	ErrNegativeAmount             = errors.New("ifrs: balance amount cannot be negative")
+	ErrInvalidBalanceType         = errors.New("ifrs: invalid balance type")
+	ErrInvalidBalanceTransaction  = errors.New("ifrs: invalid balance transaction type")
+	ErrInvalidBalanceDate         = errors.New("ifrs: balance date must be on or before period start")
+	ErrInvalidAccountClassBalance = errors.New("ifrs: income statement accounts cannot have opening balances")
+	ErrIntegrity                  = errors.New("ifrs: ledger integrity violation")
+	ErrHangingTransactions        = errors.New("ifrs: account has existing transactions or balances")
+	ErrPostedTransaction          = errors.New("ifrs: cannot delete a posted transaction")
+	ErrDestroyed                  = errors.New("ifrs: destroyed record cannot be restored")
+	ErrMissingVATAccount          = errors.New("ifrs: positive VAT rate requires a control account")
+	ErrVATAccountType             = errors.New("ifrs: VAT account must be of type CONTROL")
+	ErrVATNotAllowed              = errors.New("ifrs: transaction type does not allow VAT")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.
@@ -124,6 +129,32 @@ type Period struct {
 	Start     string     `json:"start"`
 	End       string     `json:"end"`
 	Closed    bool       `json:"closed"`
+}
+
+// BalanceType identifies whether an opening balance is a debit or credit.
+type BalanceType string
+
+const (
+	BalanceDebit  BalanceType = "D"
+	BalanceCredit BalanceType = "C"
+)
+
+func (b BalanceType) valid() bool {
+	return b == BalanceDebit || b == BalanceCredit
+}
+
+// Balance is an opening balance for a balance-sheet account in a reporting
+// period, stored in the entity's reporting currency.
+type Balance struct {
+	ID              int64           `json:"id"`
+	EntityID        int64           `json:"entity_id"`
+	AccountID       int64           `json:"account_id"`
+	PeriodID        int64           `json:"period_id"`
+	TransactionType TransactionType `json:"transaction_type,omitempty"`
+	Date            string          `json:"date,omitempty"`
+	Reference       string          `json:"reference,omitempty"`
+	BalanceType     BalanceType     `json:"balance_type"`
+	Amount          Amount          `json:"amount"`
 }
 
 // Line contains exactly one positive Debit or Credit.

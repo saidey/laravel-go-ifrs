@@ -8,7 +8,9 @@ import (
 	"go.laravel.com/db"
 )
 
-// TrialBalance returns cumulative net balances through asOf (inclusive).
+// TrialBalance returns closing net balances as of asOf (inclusive) for the
+// reporting period covering asOf: opening balances for that period plus posted
+// entries from the period start through asOf.
 // It performs integer arithmetic in Go, avoiding lossy SQL SUM conversions.
 // A single transaction and the entity lock give the report a consistent view
 // relative to all writes made through this library.
@@ -23,27 +25,24 @@ func (l *Ledger) TrialBalance(ctx context.Context, asOf string) (TrialBalance, e
 			return err
 		}
 		report.Currency = entity.Currency
+		period, err := l.periodForDate(tx, asOf)
+		if err != nil {
+			return err
+		}
 		var accounts []Account
 		if err := db.Table("ifrs_accounts").WhereEq("entity_id", l.entityID).OrderBy("code").GetInto(tx, &accounts); err != nil {
 			return err
 		}
-		var lines []Line
-		err = db.Table("ifrs_entries as e").Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
-			WhereEq("e.entity_id", l.entityID).WhereEq("j.entity_id", l.entityID).
-			Where("j.date", "<=", asOf).Select("e.account_id", "e.debit", "e.credit").OrderBy("e.id").GetInto(tx, &lines)
+		balances, err := sumPeriodBalances(tx, l.entityID, period.ID, 0)
 		if err != nil {
 			return err
 		}
-		balances := make(map[int64]Amount)
-		for _, line := range lines {
-			if line.Debit < 0 || line.Credit < 0 || (line.Debit == 0) == (line.Credit == 0) {
-				return ErrIntegrity
-			}
-			balance, err := balances[line.AccountID].Add(line.Debit - line.Credit)
-			if err != nil {
-				return err
-			}
-			balances[line.AccountID] = balance
+		entries, err := sumEntries(tx, l.entityID, period.Start, asOf, 0)
+		if err != nil {
+			return err
+		}
+		if err := addBalances(balances, entries); err != nil {
+			return err
 		}
 		for _, account := range accounts {
 			balance := balances[account.ID]

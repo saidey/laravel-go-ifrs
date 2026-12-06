@@ -17,6 +17,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000004_create_currencies_and_exchange_rates", Run: createCurrenciesAndExchangeRates},
 		{Name: "2026_12_06_000005_add_fx_posting_columns", Run: addFXPostingColumns},
 		{Name: "2026_12_06_000006_create_vats", Run: createVats},
+		{Name: "2026_12_06_000003_create_balances", Run: createBalances},
 	}
 }
 
@@ -397,6 +398,75 @@ func createVats(ctx context.Context) error {
 		{[]string{"entity_id", "line_entry_id"}, "ifrs_entries"},
 	} {
 		if err := ensureForeignKey(ctx, "ifrs_entries", fk.cols, fk.table, []string{"entity_id", "id"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func createBalances(ctx context.Context) error {
+	exists, err := schema.HasTable(ctx, "ifrs_balances")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_balances", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("account_id")
+			t.ForeignID("period_id")
+			t.String("transaction_type").Length(16)
+			t.String("date").Length(10)
+			t.String("reference").Length(100)
+			t.String("balance_type").Length(1)
+			// Store scaled integers, so SQLite never coerces money to floating point.
+			t.BigInteger("amount")
+			t.Check("ifrs_balances_type", "balance_type IN ('D', 'C')")
+			t.Check("ifrs_balances_amount", "amount >= 0")
+			t.Index("entity_id", "period_id", "account_id")
+			t.Foreign("entity_id", "account_id").References("ifrs_accounts", "entity_id", "id")
+			t.Foreign("entity_id", "period_id").References("ifrs_periods", "entity_id", "id")
+		}); err != nil {
+			return err
+		}
+		return nil
+	}
+	exists, err = schema.HasIndex(ctx, "ifrs_balances", "entity_id", "period_id", "account_id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_balances", func(t *schema.Blueprint) {
+			t.Index("entity_id", "period_id", "account_id")
+		}); err != nil {
+			return err
+		}
+	}
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, "ifrs_balances")
+	if err != nil {
+		return err
+	}
+	hasAccountFK := false
+	hasPeriodFK := false
+	for _, key := range keys {
+		if slices.Equal(key.Columns, []string{"entity_id", "account_id"}) && key.ForeignTable == "ifrs_accounts" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
+			hasAccountFK = true
+		}
+		if slices.Equal(key.Columns, []string{"entity_id", "period_id"}) && key.ForeignTable == "ifrs_periods" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
+			hasPeriodFK = true
+		}
+	}
+	if !hasAccountFK {
+		if err := schema.Alter(ctx, "ifrs_balances", func(t *schema.Blueprint) {
+			t.Foreign("entity_id", "account_id").References("ifrs_accounts", "entity_id", "id")
+		}); err != nil {
+			return err
+		}
+	}
+	if !hasPeriodFK {
+		if err := schema.Alter(ctx, "ifrs_balances", func(t *schema.Blueprint) {
+			t.Foreign("entity_id", "period_id").References("ifrs_periods", "entity_id", "id")
+		}); err != nil {
 			return err
 		}
 	}
