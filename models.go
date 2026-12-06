@@ -48,6 +48,9 @@ var (
 	ErrOverClearance              = errors.New("ifrs: assignment exceeds uncleared amount")
 	ErrMixedAssignment            = errors.New("ifrs: transaction cannot be both assigned and cleared")
 	ErrInvalidTransaction         = errors.New("ifrs: compound transactions cannot be assigned or cleared")
+	ErrDuplicateClosingRate       = errors.New("ifrs: closing rate already exists for currency and period")
+	ErrMissingClosingRate         = errors.New("ifrs: missing closing rate for currency")
+	ErrInvalidForexAccount        = errors.New("ifrs: translation forex account must be of type EQUITY")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.
@@ -377,4 +380,21 @@ type AssignmentRequest struct {
 	Date          string `json:"date"`
 	Amount        Amount `json:"amount"`
 	Currency      string `json:"currency,omitempty"`
+}
+
+// ClosingRate binds an exchange rate to a reporting period for year-end FX translation.
+type ClosingRate struct {
+	ID             int64 `json:"id" db:"id"`
+	EntityID       int64 `json:"entity_id" db:"entity_id"`
+	PeriodID       int64 `json:"period_id" db:"period_id"`
+	ExchangeRateID int64 `json:"exchange_rate_id" db:"exchange_rate_id"`
+}
+
+// ClosingTransaction records a year-end FX translation journal for a period and currency.
+type ClosingTransaction struct {
+	ID            int64 `json:"id" db:"id"`
+	EntityID      int64 `json:"entity_id" db:"entity_id"`
+	PeriodID      int64 `json:"period_id" db:"period_id"`
+	TransactionID int64 `json:"transaction_id" db:"transaction_id"`
+	CurrencyID    int64 `json:"currency_id" db:"currency_id"`
 }

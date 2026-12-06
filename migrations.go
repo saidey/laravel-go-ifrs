@@ -20,6 +20,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000007_create_balances", Run: createBalances},
 		{Name: "2026_12_06_000008_reporting_period_lifecycle", Run: updateReportingPeriods},
 		{Name: "2026_12_06_000009_create_assignments", Run: createAssignments},
+		{Name: "2026_12_06_000010_create_closing_rates_and_transactions", Run: createClosingRatesAndTransactions},
 	}
 }
 
@@ -628,6 +629,71 @@ func createAssignments(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func createClosingRatesAndTransactions(ctx context.Context) error {
+	exists, err := schema.HasTable(ctx, "ifrs_closing_rates")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_closing_rates", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("period_id")
+			t.ForeignID("exchange_rate_id")
+		}); err != nil {
+			return err
+		}
+	}
+	for _, ref := range []struct {
+		cols     []string
+		refTable string
+		refCols  []string
+	}{
+		{[]string{"entity_id", "period_id"}, "ifrs_periods", []string{"entity_id", "id"}},
+		{[]string{"entity_id", "exchange_rate_id"}, "ifrs_exchange_rates", []string{"entity_id", "id"}},
+	} {
+		if err := ensureIndex(ctx, "ifrs_closing_rates", ref.cols...); err != nil {
+			return err
+		}
+		if err := ensureCompositeFK(ctx, "ifrs_closing_rates", ref.cols, ref.refTable, ref.refCols); err != nil {
+			return err
+		}
+	}
+
+	exists, err = schema.HasTable(ctx, "ifrs_closing_transactions")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_closing_transactions", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("period_id")
+			t.ForeignID("transaction_id")
+			t.ForeignID("currency_id")
+		}); err != nil {
+			return err
+		}
+	}
+	for _, ref := range []struct {
+		cols     []string
+		refTable string
+		refCols  []string
+	}{
+		{[]string{"entity_id", "period_id"}, "ifrs_periods", []string{"entity_id", "id"}},
+		{[]string{"entity_id", "transaction_id"}, "ifrs_journals", []string{"entity_id", "id"}},
+		{[]string{"entity_id", "currency_id"}, "ifrs_currencies", []string{"entity_id", "id"}},
+	} {
+		if err := ensureIndex(ctx, "ifrs_closing_transactions", ref.cols...); err != nil {
+			return err
+		}
+		if err := ensureCompositeFK(ctx, "ifrs_closing_transactions", ref.cols, ref.refTable, ref.refCols); err != nil {
+			return err
 		}
 	}
 	return nil

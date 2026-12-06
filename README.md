@@ -95,6 +95,10 @@ Periods follow the `OPEN` → `ADJUSTING` → `CLOSED` lifecycle via `AdjustPeri
 - `CLOSED` refuses all postings with `ErrPeriodClosed`.
 - Invalid status transitions (such as `CLOSED` → `ADJUSTING`) return `ErrInvalidPeriodStatus`.
 
+### Year-end FX translation
+
+For a reporting period in `ADJUSTING` status, record a closing rate per foreign currency with `ledger.CreateClosingRate(ctx, periodID, exchangeRateID)` (duplicate rates for the same currency and period return `ErrDuplicateClosingRate`). Call `ledger.TranslateBalances(ctx, periodID, forexAccountID, accountID)` (pass `0` for `accountID` to translate all foreign-currency accounts) to compute `foreignBalance - localBalance` at the closing rate and post `JournalEntry` adjustments against an `EQUITY` forex account (`ErrInvalidForexAccount` otherwise). Missing closing rates return `ErrMissingClosingRate`, periods outside `ADJUSTING` return `ErrInvalidPeriodStatus`, and already-translated `(account, currency)` pairs recorded in `ifrs_closing_transactions` are skipped on re-run. Query recorded closing rates and closing transactions with `ledger.ClosingRates` and `ledger.ClosingTransactions`.
+
 ## Assignments and clearing
 
 Posted typed transactions can be cleared in the entity's reporting currency using `ledger.Assign`, `ledger.ClearedAmount`, and `ledger.Outstanding`. Partial and full settlement are supported for `ClientInvoice` (cleared by `ClientReceipt`/`CreditNote`/`JournalEntry`) and `SupplierBill` (cleared by `SupplierPayment`/`DebitNote`/`JournalEntry`). `cleared_type` is currently limited to `ClearedTransaction` (`"transaction"`). Realized forex differences are not yet supported and will be added in a later release.
