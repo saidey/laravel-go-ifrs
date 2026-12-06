@@ -59,37 +59,14 @@ func (l *Ledger) loadAccountsAndEntryBalances(tx context.Context, from, to strin
 	for _, account := range accounts {
 		accountSet[account.ID] = struct{}{}
 	}
-	query := db.Table("ifrs_entries as e").Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
-		WhereEq("e.entity_id", l.entityID).WhereEq("j.entity_id", l.entityID)
-	if from != "" {
-		query = query.Where("j.date", ">=", from)
-	}
-	var lines []Line
-	err := query.Where("j.date", "<=", to).Select("e.account_id", "e.debit", "e.credit").OrderBy("e.id").GetInto(tx, &lines)
+	balances, err := sumEntries(tx, l.entityID, from, to, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	balances := make(map[int64]Amount)
-	for _, line := range lines {
-		if line.Debit < 0 || line.Credit < 0 || (line.Debit == 0) == (line.Credit == 0) {
+	for accountID := range balances {
+		if _, ok := accountSet[accountID]; !ok {
 			return nil, nil, ErrIntegrity
 		}
-		if _, ok := accountSet[line.AccountID]; !ok {
-			return nil, nil, ErrIntegrity
-		}
-		negCredit, err := negateAmount(line.Credit)
-		if err != nil {
-			return nil, nil, err
-		}
-		delta, err := line.Debit.Add(negCredit)
-		if err != nil {
-			return nil, nil, err
-		}
-		balance, err := balances[line.AccountID].Add(delta)
-		if err != nil {
-			return nil, nil, err
-		}
-		balances[line.AccountID] = balance
 	}
 	return accounts, balances, nil
 }
@@ -196,7 +173,7 @@ func buildSectionGroups(
 // TrialBalance returns closing net balances as of asOf (inclusive) for the
 // reporting period covering asOf: opening balances for that period plus posted
 // entries from the period start through asOf.
-// It performs integer arithmetic in Go, avoiding lossy SQL SUM conversions.
+// It aggregates entry sums in SQL as exact scaled integers and checks for overflow.
 // A single transaction and the entity lock give the report a consistent view
 // relative to all writes made through this library.
 func (l *Ledger) TrialBalance(ctx context.Context, asOf string) (TrialBalance, error) {

@@ -1,10 +1,20 @@
 package ifrs_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/saidey/laravel-go-ifrs"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 )
 
 func TestIncomeStatementAndBalanceSheetParityFixture(t *testing.T) {
@@ -596,5 +606,249 @@ func TestBalanceSheetAndIncomeStatementWithOpeningBalances(t *testing.T) {
 	}
 	if bs.Results.NetProfit != amount(t, "-120") || bs.Results.TotalEquity != amount(t, "620") || bs.Results.NetAssets != amount(t, "620") {
 		t.Fatalf("BS Results = %+v", bs.Results)
+	}
+}
+
+func TestReportsManyEntriesPerAccount(t *testing.T) {
+	ctx := database(t, false)
+	b := setup(t, ctx)
+
+	expense, err := b.ledger.CreateAccount(ctx, "5000", "Operating Expense", ifrs.OperatingExpense)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const entriesPerAccount = 250
+	var expectedBank, expectedRevenue, expectedExpense ifrs.Amount
+	for i := 1; i <= entriesPerAccount; i++ {
+		sale := ifrs.Amount(10000 + i) // 1.0001 .. 1.0250
+		if _, err := b.ledger.Post(ctx, ifrs.Journal{
+			Reference: fmt.Sprintf("MANY-S-%03d", i),
+			Date:      "2026-04-10",
+			Narration: "Batch sale",
+			Lines: []ifrs.Line{
+				{AccountID: b.bank.ID, Debit: sale},
+				{AccountID: b.revenue.ID, Credit: sale},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		expectedBank += sale
+		expectedRevenue -= sale
+
+		cost := ifrs.Amount(3000 + i) // 0.3001 .. 0.3250
+		if _, err := b.ledger.Post(ctx, ifrs.Journal{
+			Reference: fmt.Sprintf("MANY-E-%03d", i),
+			Date:      "2026-04-15",
+			Narration: "Batch expense",
+			Lines: []ifrs.Line{
+				{AccountID: expense.ID, Debit: cost},
+				{AccountID: b.bank.ID, Credit: cost},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		expectedExpense += cost
+		expectedBank -= cost
+	}
+
+	is, err := b.ledger.IncomeStatement(ctx, "2026-04-01", "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNetProfit := -(expectedRevenue + expectedExpense)
+	if is.Results.NetProfit != wantNetProfit {
+		t.Fatalf("IS NetProfit = %s, want %s", is.Results.NetProfit, wantNetProfit)
+	}
+
+	bs, err := b.ledger.BalanceSheet(ctx, "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bs.Results.Balanced || bs.Totals[ifrs.Assets] != expectedBank || bs.Results.NetAssets != expectedBank {
+		t.Fatalf("BS = %+v, want Assets/NetAssets = %s", bs.Results, expectedBank)
+	}
+
+	tb, err := b.ledger.TrialBalance(ctx, "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.TotalDebit != expectedBank+expectedExpense || tb.TotalCredit != -expectedRevenue {
+		t.Fatalf("TB = (%s, %s), want (%s, %s)", tb.TotalDebit, tb.TotalCredit, expectedBank+expectedExpense, -expectedRevenue)
+	}
+
+	curBank, err := b.ledger.CurrentBalance(ctx, b.bank.ID, "2026-04-01", "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if curBank != expectedBank {
+		t.Fatalf("CurrentBalance(bank) = %s, want %s", curBank, expectedBank)
+	}
+
+	closeBank, err := b.ledger.ClosingBalance(ctx, b.bank.ID, "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeBank != expectedBank {
+		t.Fatalf("ClosingBalance(bank) = %s, want %s", closeBank, expectedBank)
+	}
+
+	// Verify SQL SUM overflow is caught as ErrOverflow.
+	huge := amount(t, "500000000000000.0000")
+	for i := 1; i <= 2; i++ {
+		if _, err := b.ledger.Post(ctx, ifrs.Journal{
+			Reference: fmt.Sprintf("OVERFLOW-%d", i),
+			Date:      "2026-05-01",
+			Narration: "Overflow boundary",
+			Lines: []ifrs.Line{
+				{AccountID: b.bank.ID, Debit: huge},
+				{AccountID: b.revenue.ID, Credit: huge},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.ledger.IncomeStatement(ctx, "2026-05-01", "2026-05-31"); !errors.Is(err, ifrs.ErrOverflow) {
+		t.Fatalf("IncomeStatement overflow got %v, want ErrOverflow", err)
+	}
+	if _, err := b.ledger.BalanceSheet(ctx, "2026-05-31"); !errors.Is(err, ifrs.ErrOverflow) {
+		t.Fatalf("BalanceSheet overflow got %v, want ErrOverflow", err)
+	}
+	if _, err := b.ledger.TrialBalance(ctx, "2026-05-31"); !errors.Is(err, ifrs.ErrOverflow) {
+		t.Fatalf("TrialBalance overflow got %v, want ErrOverflow", err)
+	}
+	if _, err := b.ledger.CurrentBalance(ctx, b.bank.ID, "2026-05-01", "2026-05-31"); !errors.Is(err, ifrs.ErrOverflow) {
+		t.Fatalf("CurrentBalance overflow got %v, want ErrOverflow", err)
+	}
+}
+
+func TestReportsQueryShapeAggregated(t *testing.T) {
+	url := os.Getenv("IFRS_TEST_DATABASE_URL")
+	if url == "" {
+		url = "sqlite:" + filepath.ToSlash(filepath.Join(t.TempDir(), "query_shape.sqlite"))
+	}
+
+	var mu sync.Mutex
+	var queries []string
+	conn, err := db.Open(db.Config{
+		URL: url,
+		Listener: func(_ context.Context, q db.ExecutedQuery) {
+			mu.Lock()
+			queries = append(queries, q.SQL)
+			mu.Unlock()
+		},
+	}, sqlite.Driver, postgres.Driver, mysql.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(context.Background())
+	if _, err := (db.Migrator{DB: conn, Migrations: ifrs.Migrations()}).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := setup(t, ctx)
+
+	postBatch := func(prefix string, n int) {
+		for i := 1; i <= n; i++ {
+			if _, err := b.ledger.Post(ctx, ifrs.Journal{
+				Reference: fmt.Sprintf("%s-%03d", prefix, i),
+				Date:      "2026-06-10",
+				Narration: "Query shape entry",
+				Lines: []ifrs.Line{
+					{AccountID: b.bank.ID, Debit: amount(t, "10.00")},
+					{AccountID: b.revenue.ID, Credit: amount(t, "10.00")},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	capture := func(fn func() error) []string {
+		t.Helper()
+		mu.Lock()
+		queries = nil
+		mu.Unlock()
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]string, len(queries))
+		copy(out, queries)
+		return out
+	}
+
+	assertSingleAggregatedEntryQuery := func(name string, qs []string) int {
+		t.Helper()
+		entryQueries := 0
+		for _, raw := range qs {
+			upper := strings.ToUpper(raw)
+			if strings.Contains(upper, "IFRS_ENTRIES") {
+				entryQueries++
+				if !strings.Contains(upper, "SUM(") || !strings.Contains(upper, "GROUP BY") {
+					t.Fatalf("%s executed non-aggregated ifrs_entries query: %s", name, raw)
+				}
+			}
+		}
+		if entryQueries != 1 {
+			t.Fatalf("%s executed %d ifrs_entries queries, want 1", name, entryQueries)
+		}
+		return len(qs)
+	}
+
+	postBatch("QS-A", 20)
+	isCountA := assertSingleAggregatedEntryQuery("IncomeStatement(20)", capture(func() error {
+		_, err := b.ledger.IncomeStatement(ctx, "2026-06-01", "2026-06-30")
+		return err
+	}))
+	bsCountA := assertSingleAggregatedEntryQuery("BalanceSheet(20)", capture(func() error {
+		_, err := b.ledger.BalanceSheet(ctx, "2026-06-30")
+		return err
+	}))
+	tbCountA := assertSingleAggregatedEntryQuery("TrialBalance(20)", capture(func() error {
+		_, err := b.ledger.TrialBalance(ctx, "2026-06-30")
+		return err
+	}))
+	cbCountA := assertSingleAggregatedEntryQuery("CurrentBalance(20)", capture(func() error {
+		_, err := b.ledger.CurrentBalance(ctx, b.bank.ID, "2026-06-01", "2026-06-30")
+		return err
+	}))
+	clCountA := assertSingleAggregatedEntryQuery("ClosingBalance(20)", capture(func() error {
+		_, err := b.ledger.ClosingBalance(ctx, b.bank.ID, "2026-06-30")
+		return err
+	}))
+
+	postBatch("QS-B", 40)
+	if c := assertSingleAggregatedEntryQuery("IncomeStatement(60)", capture(func() error {
+		_, err := b.ledger.IncomeStatement(ctx, "2026-06-01", "2026-06-30")
+		return err
+	})); c != isCountA {
+		t.Fatalf("IncomeStatement query count changed with entry count: %d vs %d", c, isCountA)
+	}
+	if c := assertSingleAggregatedEntryQuery("BalanceSheet(60)", capture(func() error {
+		_, err := b.ledger.BalanceSheet(ctx, "2026-06-30")
+		return err
+	})); c != bsCountA {
+		t.Fatalf("BalanceSheet query count changed with entry count: %d vs %d", c, bsCountA)
+	}
+	if c := assertSingleAggregatedEntryQuery("TrialBalance(60)", capture(func() error {
+		_, err := b.ledger.TrialBalance(ctx, "2026-06-30")
+		return err
+	})); c != tbCountA {
+		t.Fatalf("TrialBalance query count changed with entry count: %d vs %d", c, tbCountA)
+	}
+	if c := assertSingleAggregatedEntryQuery("CurrentBalance(60)", capture(func() error {
+		_, err := b.ledger.CurrentBalance(ctx, b.bank.ID, "2026-06-01", "2026-06-30")
+		return err
+	})); c != cbCountA {
+		t.Fatalf("CurrentBalance query count changed with entry count: %d vs %d", c, cbCountA)
+	}
+	if c := assertSingleAggregatedEntryQuery("ClosingBalance(60)", capture(func() error {
+		_, err := b.ledger.ClosingBalance(ctx, b.bank.ID, "2026-06-30")
+		return err
+	})); c != clCountA {
+		t.Fatalf("ClosingBalance query count changed with entry count: %d vs %d", c, clCountA)
 	}
 }

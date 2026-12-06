@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"go.laravel.com/db"
@@ -255,6 +257,26 @@ func sumPeriodBalances(tx context.Context, entityID, periodID, accountID int64) 
 	return balances, nil
 }
 
+type entrySumRow struct {
+	AccountID int64  `db:"account_id"`
+	Debit     string `db:"debit"`
+	Credit    string `db:"credit"`
+}
+
+func parseAggregatedAmount(s string) (Amount, error) {
+	if strings.ContainsAny(s, ".eE") {
+		return 0, ErrOverflow
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, ErrOverflow
+		}
+		return 0, fmt.Errorf("%w: %v", ErrIntegrity, err)
+	}
+	return Amount(v), nil
+}
+
 func sumEntries(tx context.Context, entityID int64, from, to string, accountID int64) (map[int64]Amount, error) {
 	q := db.Table("ifrs_entries as e").Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
 		WhereEq("e.entity_id", entityID).WhereEq("j.entity_id", entityID)
@@ -264,21 +286,40 @@ func sumEntries(tx context.Context, entityID int64, from, to string, accountID i
 	if from != "" {
 		q = q.Where("j.date", ">=", from)
 	}
-	var lines []Line
-	err := q.Where("j.date", "<=", to).Select("e.account_id", "e.debit", "e.credit").OrderBy("e.id").GetInto(tx, &lines)
+	var rows []entrySumRow
+	err := q.Where("j.date", "<=", to).
+		Select("e.account_id").
+		SelectRaw("COALESCE(SUM(e.debit), 0) AS debit, COALESCE(SUM(e.credit), 0) AS credit").
+		GroupBy("e.account_id").
+		GetInto(tx, &rows)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "integer overflow") {
+			return nil, ErrOverflow
+		}
 		return nil, err
 	}
-	balances := make(map[int64]Amount)
-	for _, line := range lines {
-		if line.Debit < 0 || line.Credit < 0 || (line.Debit == 0) == (line.Credit == 0) {
-			return nil, ErrIntegrity
-		}
-		sum, err := balances[line.AccountID].Add(line.Debit - line.Credit)
+	balances := make(map[int64]Amount, len(rows))
+	for _, row := range rows {
+		debit, err := parseAggregatedAmount(row.Debit)
 		if err != nil {
 			return nil, err
 		}
-		balances[line.AccountID] = sum
+		credit, err := parseAggregatedAmount(row.Credit)
+		if err != nil {
+			return nil, err
+		}
+		if debit < 0 || credit < 0 {
+			return nil, ErrIntegrity
+		}
+		negCredit, err := negateAmount(credit)
+		if err != nil {
+			return nil, err
+		}
+		net, err := debit.Add(negCredit)
+		if err != nil {
+			return nil, err
+		}
+		balances[row.AccountID] = net
 	}
 	return balances, nil
 }
