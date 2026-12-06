@@ -2,6 +2,7 @@ package ifrs_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	ifrs "github.com/saidey/laravel-go-ifrs"
@@ -402,9 +403,19 @@ func TestBalanceMigrationRetryable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	migrations := ifrs.Migrations()
+	var createBalances *db.Migration
+	for _, m := range ifrs.Migrations() {
+		if strings.HasSuffix(m.Name, "_create_balances") {
+			m := m
+			createBalances = &m
+			break
+		}
+	}
+	if createBalances == nil {
+		t.Fatal("balances migration not found")
+	}
 	for i := range 2 {
-		if err := migrations[2].Run(ctx); err != nil {
+		if err := createBalances.Run(ctx); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 	}
