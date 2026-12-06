@@ -103,6 +103,8 @@ For a reporting period in `ADJUSTING` status, record a closing rate per foreign 
 
 Posted typed transactions can be cleared in the entity's reporting currency using `ledger.Assign`, `ledger.ClearedAmount`, and `ledger.Outstanding`. Partial and full settlement are supported for `ClientInvoice` (cleared by `ClientReceipt`/`CreditNote`/`JournalEntry`) and `SupplierBill` (cleared by `SupplierPayment`/`DebitNote`/`JournalEntry`). `cleared_type` is currently limited to `ClearedTransaction` (`"transaction"`). Realized forex differences are not yet supported and will be added in a later release.
 
+`ledger.AccountSchedule(ctx, accountID, asAt)` returns outstanding opening balances and clearable transactions (original, cleared, uncleared, and age in days, plus aggregate totals and average age) for a `Receivable` or `Payable` account in the reporting currency. `ledger.AgingSchedule(ctx, accountType, asAt, brackets)` buckets outstanding balances across all `Receivable` or `Payable` accounts using `DefaultAgingBrackets()` (or custom `[]AgingBracket` with strict `<` upper bounds).
+
 ## Exchange rates
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
@@ -133,6 +135,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Account ownership checks and composite foreign keys preventing cross-entity entries.
 - A trial balance with exact net debit/credit totals, period opening balances, and date filtering.
 - `IncomeStatement(ctx, from, to)` and `BalanceSheet(ctx, asAt)` in the entity's reporting currency with Eloquent IFRS section → category → account grouping, sign conventions, period opening balances (`ifrs_balances`), current result in equity, and soft-deleted history preserved.
+- `AccountSchedule(ctx, accountID, asAt)` and `AgingSchedule(ctx, accountType, asAt, brackets)` for `Receivable` and `Payable` accounts in the reporting currency with SQL-aggregated assignment clearances, excluded cleared items, and configurable age brackets.
 
 Entity selection is explicit: `ForEntity(id)` scopes queries; your application must authorize access to that entity before calling it. A repeated journal reference is rejected, even when the payload matches; fetch/replay semantics are not yet provided. Calls inside an application transaction join it, so the outer commit determines durability.
 
@@ -148,7 +151,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Configurable account codes, richer account queries | Planned |
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Initial implementation (VAT model, applied VATs, calculation, ledger rows) |
-| Assignments, partial settlement and aging | Initial implementation (reporting currency only; realized FX and aging planned) |
+| Assignments, partial settlement and aging | Initial implementation (`Assign`, `ClearedAmount`, `Outstanding`, `AccountSchedule`, `AgingSchedule` in reporting currency; realized FX planned) |
 | Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
 | Opening balances and account balance queries | Initial implementation (reporting currency; foreign balances come with FX) |
