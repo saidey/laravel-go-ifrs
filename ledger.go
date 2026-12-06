@@ -428,6 +428,9 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 					} else {
 						lineCredit -= taxes[0]
 					}
+					if lineDebit == 0 && lineCredit == 0 {
+						return fmt.Errorf("%w: inclusive VAT leaves no net amount on line %d", ErrInvalid, i+1)
+					}
 				}
 				vatPlans[i] = lineVATPlan{vats: vats, taxes: taxes, lineDebit: lineDebit, lineCredit: lineCredit}
 				for _, tax := range taxes {

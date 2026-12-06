@@ -390,6 +390,32 @@ func TestVATPostingLedgerMetadataAndTrialBalance(t *testing.T) {
 	}
 }
 
+func TestVATInclusiveNoNetAmountRejected(t *testing.T) {
+	ctx := database(t, false)
+	b := setup(t, ctx)
+
+	control, err := b.ledger.CreateAccount(ctx, "2100", "VAT Control", ifrs.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vat100, err := b.ledger.CreateVAT(ctx, "H", "Hundred", amount(t, "100"), control.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = b.ledger.Post(ctx, ifrs.Journal{
+		Reference: "INC-NO-NET",
+		Date:      "2026-12-03",
+		Lines: []ifrs.Line{
+			{AccountID: b.bank.ID, Debit: amount(t, "0.0001")},
+			{AccountID: b.revenue.ID, Credit: amount(t, "0.0001"), VATIDs: []int64{vat100.ID}, VATInclusive: true},
+		},
+	})
+	if !errors.Is(err, ifrs.ErrInvalid) {
+		t.Fatalf("inclusive VAT with no net amount: got %v, want %v", err, ifrs.ErrInvalid)
+	}
+}
+
 func TestVATMigrationRetryableAndUpgrades(t *testing.T) {
 	conn, err := db.Open(db.Config{URL: "sqlite:" + filepath.ToSlash(filepath.Join(t.TempDir(), "vat-upgrade.sqlite"))}, sqlite.Driver)
 	if err != nil {
