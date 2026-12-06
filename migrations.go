@@ -21,6 +21,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000008_reporting_period_lifecycle", Run: updateReportingPeriods},
 		{Name: "2026_12_06_000009_create_assignments", Run: createAssignments},
 		{Name: "2026_12_06_000010_create_closing_rates_and_transactions", Run: createClosingRatesAndTransactions},
+		{Name: "2026_12_06_000011_add_assignment_forex_account", Run: addAssignmentForexAccount},
 	}
 }
 
@@ -697,4 +698,14 @@ func createClosingRatesAndTransactions(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func addAssignmentForexAccount(ctx context.Context) error {
+	if err := ensureNullableForeignID(ctx, "ifrs_assignments", "forex_account_id"); err != nil {
+		return err
+	}
+	if err := ensureIndex(ctx, "ifrs_assignments", "entity_id", "forex_account_id"); err != nil {
+		return err
+	}
+	return ensureCompositeFK(ctx, "ifrs_assignments", []string{"entity_id", "forex_account_id"}, "ifrs_accounts", []string{"entity_id", "id"})
 }

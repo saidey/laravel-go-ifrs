@@ -4,36 +4,45 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"go.laravel.com/db"
 )
 
 type journalHeader struct {
-	ID            int64   `db:"id"`
-	EntityID      int64   `db:"entity_id"`
-	Type          *string `db:"type"`
-	MainAccountID *int64  `db:"main_account_id"`
+	ID             int64   `db:"id"`
+	EntityID       int64   `db:"entity_id"`
+	Type           *string `db:"type"`
+	MainAccountID  *int64  `db:"main_account_id"`
+	CurrencyID     *int64  `db:"currency_id"`
+	ExchangeRateID *int64  `db:"exchange_rate_id"`
 }
 
 type journalEntryRow struct {
-	AccountID int64  `db:"account_id"`
-	Debit     Amount `db:"debit"`
-	Credit    Amount `db:"credit"`
+	AccountID     int64   `db:"account_id"`
+	Debit         Amount  `db:"debit"`
+	Credit        Amount  `db:"credit"`
+	ForeignDebit  *Amount `db:"foreign_debit"`
+	ForeignCredit *Amount `db:"foreign_credit"`
 }
 
 type journalAssignmentInfo struct {
-	ID            int64
-	Type          TransactionType
-	MainAccountID int64
-	Credited      bool
-	Amount        Amount
-	Compound      bool
+	ID                  int64
+	Type                TransactionType
+	MainAccountID       int64
+	Credited            bool
+	Amount              Amount
+	Compound            bool
+	CurrencyID          *int64
+	CurrencyCode        string
+	IsReportingCurrency bool
+	Rate                Rate
 }
 
-func (l *Ledger) loadJournalForAssignment(tx context.Context, journalID int64) (journalAssignmentInfo, error) {
+func (l *Ledger) loadJournalForAssignment(tx context.Context, entity Entity, journalID int64) (journalAssignmentInfo, error) {
 	var header journalHeader
 	err := l.scope("ifrs_journals").WhereEq("id", journalID).
-		Select("id", "entity_id", "type", "main_account_id").FirstInto(tx, &header)
+		Select("id", "entity_id", "type", "main_account_id", "currency_id", "exchange_rate_id").FirstInto(tx, &header)
 	if errors.Is(err, sql.ErrNoRows) {
 		return journalAssignmentInfo{}, ErrNotFound
 	}
@@ -43,7 +52,7 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, journalID int64) (
 
 	var entries []journalEntryRow
 	err = l.scope("ifrs_entries").WhereEq("journal_id", journalID).
-		Select("account_id", "debit", "credit").GetInto(tx, &entries)
+		Select("account_id", "debit", "credit", "foreign_debit", "foreign_credit").GetInto(tx, &entries)
 	if err != nil {
 		return journalAssignmentInfo{}, err
 	}
@@ -51,20 +60,65 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, journalID int64) (
 		return journalAssignmentInfo{}, ErrUnpostedAssignment
 	}
 
-	info := journalAssignmentInfo{ID: header.ID}
+	info := journalAssignmentInfo{
+		ID:                  header.ID,
+		CurrencyCode:        entity.Currency,
+		IsReportingCurrency: true,
+		Rate:                reportingCurrencyRate,
+	}
+	if header.CurrencyID != nil {
+		var currency Currency
+		err := l.scope("ifrs_currencies").WhereEq("id", *header.CurrencyID).FirstInto(tx, &currency)
+		if errors.Is(err, sql.ErrNoRows) {
+			return journalAssignmentInfo{}, ErrIntegrity
+		}
+		if err != nil {
+			return journalAssignmentInfo{}, err
+		}
+		cid := currency.ID
+		info.CurrencyID = &cid
+		info.CurrencyCode = currency.Code
+		info.IsReportingCurrency = currency.Code == entity.Currency
+		if header.ExchangeRateID != nil {
+			var er ExchangeRate
+			err := l.scope("ifrs_exchange_rates").WhereEq("id", *header.ExchangeRateID).FirstInto(tx, &er)
+			if errors.Is(err, sql.ErrNoRows) {
+				return journalAssignmentInfo{}, ErrIntegrity
+			}
+			if err != nil {
+				return journalAssignmentInfo{}, err
+			}
+			info.Rate = er.Rate
+		} else if !info.IsReportingCurrency {
+			return journalAssignmentInfo{}, ErrExchangeRateMissing
+		}
+	}
+
 	if header.Type == nil || *header.Type == "" || header.MainAccountID == nil || *header.MainAccountID <= 0 {
 		return info, nil
 	}
 	info.Type = TransactionType(*header.Type)
 	info.MainAccountID = *header.MainAccountID
 
-	var mainEntries []journalEntryRow
+	type resolvedEntry struct {
+		debit  Amount
+		credit Amount
+	}
+	var mainEntries []resolvedEntry
 	for _, entry := range entries {
 		if entry.Debit < 0 || entry.Credit < 0 || (entry.Debit == 0) == (entry.Credit == 0) {
 			return journalAssignmentInfo{}, ErrIntegrity
 		}
+		d, c := entry.Debit, entry.Credit
+		if entry.ForeignDebit != nil && entry.ForeignCredit != nil {
+			fd, fc := *entry.ForeignDebit, *entry.ForeignCredit
+			if fd < 0 || fc < 0 || (fd == 0) == (fc == 0) || (entry.Debit > 0) != (fd > 0) {
+				return journalAssignmentInfo{}, ErrIntegrity
+			}
+			d, c = fd, fc
+		}
 		if entry.AccountID == info.MainAccountID {
-			mainEntries = append(mainEntries, entry)
+			mainEntries = append(mainEntries, resolvedEntry{debit: d, credit: c})
 		}
 	}
 	if len(mainEntries) == 0 {
@@ -74,11 +128,11 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, journalID int64) (
 		info.Compound = true
 		return info, nil
 	}
-	if mainEntries[0].Debit > 0 {
-		info.Amount = mainEntries[0].Debit
+	if mainEntries[0].debit > 0 {
+		info.Amount = mainEntries[0].debit
 		info.Credited = false
 	} else {
-		info.Amount = mainEntries[0].Credit
+		info.Amount = mainEntries[0].credit
 		info.Credited = true
 	}
 	return info, nil
@@ -108,10 +162,11 @@ func (l *Ledger) sumAssignments(tx context.Context, column string, journalID int
 }
 
 // Assign allocates part or all of a clearing transaction (receipt, payment, credit/debit note,
-// or journal entry) against a clearable transaction (invoice, bill, or journal entry) in the
-// entity's reporting currency. Realized FX is not supported in this slice.
+// or journal entry) against a clearable transaction (invoice, bill, or journal entry) in their
+// shared currency. When their exchange rates differ, it posts the realised forex gain or loss
+// to ForexAccountID on req.Date in the entity's reporting currency.
 func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment, error) {
-	if req.TransactionID <= 0 || req.ClearedID <= 0 || !dateValid(req.Date) {
+	if req.TransactionID <= 0 || req.ClearedID <= 0 || !dateValid(req.Date) || req.ForexAccountID < 0 {
 		return Assignment{}, ErrInvalid
 	}
 	if req.Amount < 0 {
@@ -133,15 +188,12 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 		if err != nil {
 			return err
 		}
-		if req.Currency != "" && req.Currency != entity.Currency {
-			return ErrInvalidClearanceCurrency
-		}
 
-		txn, err := l.loadJournalForAssignment(tx, req.TransactionID)
+		txn, err := l.loadJournalForAssignment(tx, entity, req.TransactionID)
 		if err != nil {
 			return err
 		}
-		cleared, err := l.loadJournalForAssignment(tx, req.ClearedID)
+		cleared, err := l.loadJournalForAssignment(tx, entity, req.ClearedID)
 		if err != nil {
 			return err
 		}
@@ -157,6 +209,14 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 		}
 		if txn.MainAccountID != cleared.MainAccountID {
 			return ErrInvalidClearanceAccount
+		}
+		sameCurrency := (txn.IsReportingCurrency && cleared.IsReportingCurrency) ||
+			(!txn.IsReportingCurrency && !cleared.IsReportingCurrency && txn.CurrencyID != nil && cleared.CurrencyID != nil && *txn.CurrencyID == *cleared.CurrencyID)
+		if !sameCurrency {
+			return ErrInvalidClearanceCurrency
+		}
+		if req.Currency != "" && req.Currency != txn.CurrencyCode {
+			return ErrInvalidClearanceCurrency
 		}
 		if txn.Credited == cleared.Credited {
 			return ErrInvalidClearanceEntry
@@ -193,25 +253,50 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 			return ErrOverClearance
 		}
 
+		if txn.Rate != cleared.Rate && req.ForexAccountID == 0 {
+			return ErrMissingForexAccount
+		}
+		var forexAccountValue any
+		var forexAccountPtr *int64
+		if req.ForexAccountID > 0 {
+			exists, err := l.scope("ifrs_accounts").WhereEq("id", req.ForexAccountID).Exists(tx)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return ErrNotFound
+			}
+			faID := req.ForexAccountID
+			forexAccountValue = faID
+			forexAccountPtr = &faID
+		}
+
 		id, err := db.Table("ifrs_assignments").InsertGetID(tx, db.Values{
-			"entity_id":      l.entityID,
-			"transaction_id": txn.ID,
-			"cleared_id":     cleared.ID,
-			"cleared_type":   ClearedTransaction,
-			"date":           req.Date,
-			"amount":         req.Amount,
+			"entity_id":        l.entityID,
+			"transaction_id":   txn.ID,
+			"cleared_id":       cleared.ID,
+			"cleared_type":     ClearedTransaction,
+			"date":             req.Date,
+			"amount":           req.Amount,
+			"forex_account_id": forexAccountValue,
 		})
 		if err != nil {
 			return err
 		}
+		if txn.Rate != cleared.Rate {
+			if err := l.postRealisedForex(tx, id, req.Date, req.Amount, txn, cleared.Rate, req.ForexAccountID); err != nil {
+				return err
+			}
+		}
 		assignment = Assignment{
-			ID:            id,
-			EntityID:      l.entityID,
-			TransactionID: txn.ID,
-			ClearedID:     cleared.ID,
-			ClearedType:   ClearedTransaction,
-			Date:          req.Date,
-			Amount:        req.Amount,
+			ID:             id,
+			EntityID:       l.entityID,
+			TransactionID:  txn.ID,
+			ClearedID:      cleared.ID,
+			ClearedType:    ClearedTransaction,
+			Date:           req.Date,
+			Amount:         req.Amount,
+			ForexAccountID: forexAccountPtr,
 		}
 		return nil
 	})
@@ -219,6 +304,70 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 		return Assignment{}, err
 	}
 	return assignment, nil
+}
+
+func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date string, amount Amount, txn journalAssignmentInfo, clearedRate Rate, forexAccountID int64) error {
+	rateDiff := txn.Rate - clearedRate
+	absDiff := rateDiff
+	if absDiff < 0 {
+		absDiff = -absDiff
+	}
+	forexAmount, err := amount.MulRate(absDiff)
+	if err != nil {
+		return err
+	}
+	if forexAmount == 0 {
+		return nil
+	}
+
+	period, err := l.periodForDate(tx, date)
+	if err != nil {
+		return err
+	}
+	if effectivePeriodStatus(period) == PeriodClosed {
+		return ErrPeriodClosed
+	}
+
+	mainCredit := (txn.Credited && rateDiff < 0) || (!txn.Credited && rateDiff > 0)
+	var mainDebit, mainCred, forexDebit, forexCred int64
+	if mainCredit {
+		mainCred = int64(forexAmount)
+		forexDebit = int64(forexAmount)
+	} else {
+		mainDebit = int64(forexAmount)
+		forexCred = int64(forexAmount)
+	}
+
+	journalID, err := db.Table("ifrs_journals").InsertGetID(tx, db.Values{
+		"entity_id": l.entityID,
+		"period_id": period.ID,
+		"reference": fmt.Sprintf("FX-ASSIGN-%d", assignmentID),
+		"date":      date,
+		"narration": fmt.Sprintf("Realised forex on assignment %d", assignmentID),
+	})
+	if err != nil {
+		return err
+	}
+	return db.Table("ifrs_entries").Insert(tx,
+		db.Values{
+			"entity_id":      l.entityID,
+			"journal_id":     journalID,
+			"account_id":     txn.MainAccountID,
+			"debit":          mainDebit,
+			"credit":         mainCred,
+			"foreign_debit":  mainDebit,
+			"foreign_credit": mainCred,
+		},
+		db.Values{
+			"entity_id":      l.entityID,
+			"journal_id":     journalID,
+			"account_id":     forexAccountID,
+			"debit":          forexDebit,
+			"credit":         forexCred,
+			"foreign_debit":  forexDebit,
+			"foreign_credit": forexCred,
+		},
+	)
 }
 
 // ClearedAmount returns the total amount cleared on transactionID by assignments.
@@ -255,10 +404,11 @@ func (l *Ledger) Outstanding(ctx context.Context, transactionID int64) (Amount, 
 	}
 	var outstanding Amount
 	err := db.Transaction(ctx, func(tx context.Context) error {
-		if _, err := l.lock(tx); err != nil {
+		entity, err := l.lock(tx)
+		if err != nil {
 			return err
 		}
-		info, err := l.loadJournalForAssignment(tx, transactionID)
+		info, err := l.loadJournalForAssignment(tx, entity, transactionID)
 		if err != nil {
 			return err
 		}
