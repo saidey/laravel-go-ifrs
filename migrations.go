@@ -17,7 +17,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000004_create_currencies_and_exchange_rates", Run: createCurrenciesAndExchangeRates},
 		{Name: "2026_12_06_000005_add_fx_posting_columns", Run: addFXPostingColumns},
 		{Name: "2026_12_06_000006_create_vats", Run: createVats},
-		{Name: "2026_12_06_000003_create_balances", Run: createBalances},
+		{Name: "2026_12_06_000007_create_balances", Run: createBalances},
 		{Name: "2026_12_06_000008_reporting_period_lifecycle", Run: updateReportingPeriods},
 		{Name: "2026_12_06_000009_create_assignments", Run: createAssignments},
 	}
@@ -547,19 +547,6 @@ func updateReportingPeriods(ctx context.Context) error {
 		})
 	}
 	return nil
-}
-
-func hasForeignKey(ctx context.Context, table string, cols []string, refTable string, refCols []string) (bool, error) {
-	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, table)
-	if err != nil {
-		return false, err
-	}
-	for _, key := range keys {
-		if slices.Equal(key.Columns, cols) && key.ForeignTable == refTable && slices.Equal(key.ForeignColumns, refCols) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func createAssignments(ctx context.Context) error {

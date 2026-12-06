@@ -31,7 +31,7 @@ func TestRecyclingUpgradeAndRetry(t *testing.T) {
 		}
 	}
 	var entity ifrs.Entity
-	if err := db.Table("ifrs_entities").WhereEq("name", "Existing").FirstInto(ctx, &entity); err != nil || entity.DeletedAt != nil {
+	if err := db.Table("ifrs_entities").Select("id", "name", "currency", "deleted_at").WhereEq("name", "Existing").FirstInto(ctx, &entity); err != nil || entity.DeletedAt != nil {
 		t.Fatalf("existing entity: %+v %v", entity, err)
 	}
 }

@@ -57,7 +57,7 @@ func (l *Ledger) lockEntity(ctx context.Context, includeDeleted bool) (Entity, e
 	if l.entityID <= 0 {
 		return entity, ErrNotFound
 	}
-	query := db.Table("ifrs_entities").WhereEq("id", l.entityID)
+	query := db.Table("ifrs_entities").Select("id", "name", "currency").WhereEq("id", l.entityID)
 	if !includeDeleted {
 		query = query.WhereNull("deleted_at")
 	}

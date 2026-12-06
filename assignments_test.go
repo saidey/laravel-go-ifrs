@@ -394,7 +394,7 @@ func TestAssignmentsMigrationUpgradesAndRetries(t *testing.T) {
 	defer conn.Close()
 	ctx := conn.Context(context.Background())
 	migrations := ifrs.Migrations()
-	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:2]}).Migrate(ctx); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:8]}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b := setup(t, ctx)
@@ -406,7 +406,7 @@ func TestAssignmentsMigrationUpgradesAndRetries(t *testing.T) {
 	}
 	// Retryability: running the migration function again must be a no-op.
 	for i := 0; i < 2; i++ {
-		if err := migrations[2].Run(ctx); err != nil {
+		if err := migrations[8].Run(ctx); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 	}
