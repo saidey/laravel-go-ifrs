@@ -2,6 +2,7 @@ package ifrs_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -797,5 +798,106 @@ func TestCrossFeatureForeignCurrencyScheduleClearances(t *testing.T) {
 	}
 	if len(aging.Accounts) != 0 || aging.Total != 0 {
 		t.Fatalf("full aging = %+v", aging)
+	}
+}
+
+func TestScheduleCarryingAllocationRounding(t *testing.T) {
+	for _, tc := range []struct {
+		name, invoice string
+		parts         []string
+		want          []string
+	}{
+		{"half", "0.0002", []string{"0.0001", "0.0001"}, []string{"0.0001", "0"}},
+		{"three-way", "0.0003", []string{"0.0001", "0.0001", "0.0001"}, []string{"0.0003", "0.0001", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := database(t, false)
+			f := setupAssignments(t, ctx)
+			eur, err := f.ledger.CreateCurrency(ctx, "EUR", "Euro")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fxRate, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "", rate(t, "1.4"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.ledger.SetAccountCurrency(ctx, f.bank.ID, eur.ID); err != nil {
+				t.Fatal(err)
+			}
+			fx, err := f.ledger.CreateAccount(ctx, "7100", "Realised", ifrs.NonOperatingRevenue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			invoice := postTypedFX(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, eur.ID, fxRate.ID, "INV", "2026-01-01", tc.invoice, true)
+			for i, part := range tc.parts {
+				date := fmt.Sprintf("2026-01-%02d", i+2)
+				receipt := postTypedFX(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, eur.ID, fxRate.ID, fmt.Sprintf("RC-%d", i), date, part, false)
+				if _, err := f.ledger.Assign(ctx, ifrs.AssignmentRequest{TransactionID: receipt, ClearedID: invoice, Date: date, Amount: amount(t, part), ForexAccountID: fx.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, want := range tc.want {
+				date := fmt.Sprintf("2026-01-%02d", i+2)
+				ledger, err := f.ledger.ClosingBalance(ctx, f.receivable.ID, date)
+				if err != nil {
+					t.Fatal(err)
+				}
+				schedule, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, date)
+				if err != nil {
+					t.Fatal(err)
+				}
+				aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, date, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if expected := amount(t, want); ledger != expected || schedule.Balances.UnclearedAmount != ledger || aging.Total != ledger {
+					t.Fatalf("%s: ledger=%s schedule=%s aging=%s want=%s", date, ledger, schedule.Balances.UnclearedAmount, aging.Total, expected)
+				}
+			}
+		})
+	}
+}
+
+func TestScheduleBackdatedClearancesMatchLedger(t *testing.T) {
+	ctx := database(t, false)
+	f := setupAssignments(t, ctx)
+	eur, err := f.ledger.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fxRate, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "", rate(t, "1.4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.SetAccountCurrency(ctx, f.bank.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	fx, err := f.ledger.CreateAccount(ctx, "7100", "Realised", ifrs.NonOperatingRevenue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoice := postTypedFX(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, eur.ID, fxRate.ID, "INV", "2026-01-01", "0.0002", true)
+	for i, date := range []string{"2026-01-03", "2026-01-02"} {
+		receipt := postTypedFX(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, eur.ID, fxRate.ID, fmt.Sprintf("RC-%d", i), date, "0.0001", false)
+		if _, err := f.ledger.Assign(ctx, ifrs.AssignmentRequest{TransactionID: receipt, ClearedID: invoice, Date: date, Amount: amount(t, "0.0001"), ForexAccountID: fx.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ date, want string }{{"2026-01-02", "0.0002"}, {"2026-01-03", "0"}} {
+		ledger, err := f.ledger.ClosingBalance(ctx, f.receivable.ID, tc.date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schedule, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, tc.date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, tc.date, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := amount(t, tc.want); ledger != want || schedule.Balances.UnclearedAmount != ledger || aging.Total != ledger {
+			t.Fatalf("%s: ledger=%s schedule=%s aging=%s want=%s", tc.date, ledger, schedule.Balances.UnclearedAmount, aging.Total, want)
+		}
 	}
 }

@@ -257,8 +257,8 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 			return ErrOverClearance
 		}
 
-		txnShare := allocatedCarryingAmount(txn, assigned, req.Amount)
-		clearedShare := allocatedCarryingAmount(cleared, clearedSum, req.Amount)
+		txnShare := cumulativeCarryingAmount(txn.LocalAmount, txn.Amount, assigned+req.Amount) - cumulativeCarryingAmount(txn.LocalAmount, txn.Amount, assigned)
+		clearedShare := cumulativeCarryingAmount(cleared.LocalAmount, cleared.Amount, clearedSum+req.Amount) - cumulativeCarryingAmount(cleared.LocalAmount, cleared.Amount, clearedSum)
 		forexDifference := txnShare - clearedShare
 		if (txn.Rate != cleared.Rate || forexDifference != 0) && req.ForexAccountID == 0 {
 			return ErrMissingForexAccount
@@ -313,16 +313,15 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 	return assignment, nil
 }
 
-// allocatedCarryingAmount apportions the posted local amount cumulatively, so
-// allocations always sum to the original entry when the journal is exhausted.
-func allocatedCarryingAmount(info journalAssignmentInfo, prior, allocation Amount) Amount {
-	share := func(part Amount) Amount {
-		n := new(big.Int).Mul(big.NewInt(int64(info.LocalAmount)), big.NewInt(int64(part)))
-		n.Add(n, big.NewInt(int64(info.Amount)/2))
-		n.Quo(n, big.NewInt(int64(info.Amount)))
-		return Amount(n.Int64())
+// cumulativeCarryingAmount apportions the posted local amount cumulatively.
+func cumulativeCarryingAmount(local, foreign, cleared Amount) Amount {
+	if cleared >= foreign {
+		return local
 	}
-	return share(prior+allocation) - share(prior)
+	n := new(big.Int).Mul(big.NewInt(int64(local)), big.NewInt(int64(cleared)))
+	n.Add(n, big.NewInt(int64(foreign)/2))
+	n.Quo(n, big.NewInt(int64(foreign)))
+	return Amount(n.Int64())
 }
 
 func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date string, difference Amount, txn journalAssignmentInfo, forexAccountID int64) error {

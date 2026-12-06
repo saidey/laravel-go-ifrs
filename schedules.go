@@ -205,15 +205,38 @@ func (l *Ledger) clearedByTransactionSubquery(asAt, periodStart string, accountT
 	return q
 }
 
-func scheduleAmounts(original, foreign, cleared Amount, rate Rate) (Amount, Amount, error) {
-	converted, err := cleared.MulRate(rate)
-	if err != nil {
-		return 0, 0, err
+type scheduleCarrying struct {
+	original Amount
+	foreign  Amount
+}
+
+func (l *Ledger) scheduleClearances(tx context.Context, asAt string, carrying map[int64]scheduleCarrying, ids []int64) (map[int64]Amount, error) {
+	type clearanceRow struct {
+		ID     int64  `db:"cleared_id"`
+		Date   string `db:"date"`
+		Amount Amount `db:"amount"`
 	}
-	if cleared >= foreign || converted > original {
-		converted = original
+	query := db.Table("ifrs_assignments").WhereEq("entity_id", l.entityID).
+		WhereEq("cleared_type", ClearedTransaction).WhereIn("cleared_id", ids).
+		Select("cleared_id", "date", "amount").OrderBy("cleared_id").OrderBy("id")
+	allocated := make(map[int64]Amount)
+	var lastID int64
+	var cumulative Amount
+	for row, err := range query.Cursor[clearanceRow](tx) {
+		if err != nil {
+			return nil, err
+		}
+		if row.ID != lastID {
+			lastID, cumulative = row.ID, 0
+		}
+		amounts := carrying[row.ID]
+		before := cumulativeCarryingAmount(amounts.original, amounts.foreign, cumulative)
+		cumulative += row.Amount
+		if row.Date <= asAt {
+			allocated[row.ID] += cumulativeCarryingAmount(amounts.original, amounts.foreign, cumulative) - before
+		}
 	}
-	return converted, original - converted, nil
+	return allocated, nil
 }
 
 // AccountSchedule returns the outstanding clearable transactions and opening
@@ -355,11 +378,26 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			return err
 		}
 
-		for _, row := range txnRows {
-			cleared, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
+		allocated := make(map[int64]Amount)
+		for start := 0; start < len(txnRows); start += 1000 {
+			end := min(start+1000, len(txnRows))
+			ids := make([]int64, 0, end-start)
+			carrying := make(map[int64]scheduleCarrying, end-start)
+			for _, row := range txnRows[start:end] {
+				ids = append(ids, row.ID)
+				carrying[row.ID] = scheduleCarrying{row.OriginalAmount, row.ForeignAmount}
+			}
+			page, err := l.scheduleClearances(tx, asAt, carrying, ids)
 			if err != nil {
 				return err
 			}
+			for id, value := range page {
+				allocated[id] = value
+			}
+		}
+		for _, row := range txnRows {
+			cleared := allocated[row.ID]
+			uncleared := row.OriginalAmount - cleared
 			if uncleared <= 0 {
 				continue
 			}
@@ -488,7 +526,6 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 		if err != nil {
 			return err
 		}
-		clearedSub := l.clearedByTransactionSubquery(asAt, period.Start, accountType, 0)
 		type agingTxnRow struct {
 			JournalID      int64  `db:"journal_id"`
 			EntryID        int64  `db:"entry_id"`
@@ -512,22 +549,17 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 					WhereColumn("e.account_id", "=", "j.main_account_id").
 					WhereNull("e.deleted_at")
 			}).
-			LeftJoinSub(clearedSub, "a", "a.cleared_id", "=", "j.id").
-			LeftJoin("ifrs_exchange_rates as er", "er.id", "=", "j.exchange_rate_id").
 			WhereEq("j.entity_id", l.entityID).
 			WhereNull("j.deleted_at").
 			WhereIn("j.type", typeStrs).
 			Where("j.date", ">=", period.Start).
 			Where("j.date", "<=", asAt).
 			Where("e."+entryCol, ">", 0).
-			WhereRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") > COALESCE(a.cleared_amount, 0)").
 			SelectRaw("j.main_account_id AS account_id").
 			SelectRaw("j.id AS journal_id, e.id AS entry_id").
 			Select("j.date").
 			SelectRaw("e." + entryCol + " AS original_amount").
 			SelectRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") AS foreign_amount").
-			SelectRaw("COALESCE(a.cleared_amount, 0) AS cleared_amount").
-			SelectRaw("COALESCE(er.rate, 100000000) AS rate").
 			OrderBy("j.main_account_id").
 			OrderBy("j.id").
 			OrderBy("e.id").
@@ -594,6 +626,11 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			}
 			lastBalance = rows[len(rows)-1]
 		}
+		hasClearances, err := l.scope("ifrs_assignments").WhereEq("cleared_type", ClearedTransaction).
+			Exists(tx)
+		if err != nil {
+			return err
+		}
 		var last agingTxnRow
 		for {
 			page := query
@@ -604,11 +641,24 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			if err := page.GetInto(tx, &rows); err != nil {
 				return err
 			}
+			if len(rows) == 0 {
+				break
+			}
+			ids := make([]int64, 0, len(rows))
+			carrying := make(map[int64]scheduleCarrying, len(rows))
 			for _, row := range rows {
-				_, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
+				ids = append(ids, row.JournalID)
+				carrying[row.JournalID] = scheduleCarrying{row.OriginalAmount, row.ForeignAmount}
+			}
+			var allocated map[int64]Amount
+			if hasClearances {
+				allocated, err = l.scheduleClearances(tx, asAt, carrying, ids)
 				if err != nil {
 					return err
 				}
+			}
+			for _, row := range rows {
+				uncleared := row.OriginalAmount - allocated[row.JournalID]
 				if err := accumulate(bucketRow{AccountID: row.AccountID, Date: row.Date, UnclearedAmount: uncleared}); err != nil {
 					return err
 				}
