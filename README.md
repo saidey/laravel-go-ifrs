@@ -44,7 +44,7 @@ Run the application's migrations:
 laravel migrate
 ```
 
-The package registers eight `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
+The package registers nine `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
 
 ## Post a journal
 
@@ -82,6 +82,8 @@ To assign a category, call `CreateCategory` and `AssignCategory` on the entity l
 
 To apply VAT, create rates with `CreateVAT(ctx, code, name, rate, accountID)` (positive rates require a `Control` account; zero-rated VATs clear `account_id` to `nil`) and attach `VATIDs` to a `Line`. Exclusive lines post each non-zero VAT to its Control account; `VATInclusive` lines allow a single VAT and split the net line amount from the tax; `CompoundVAT` applies exclusive VATs sequentially on the running amount. Calculated amounts are recorded in `ifrs_applied_vats` and VAT entries carry `vat_id`, `folio_account_id`, and `line_entry_id`.
 
+To record an opening balance for a balance-sheet account in a reporting period, call `ledger.CreateBalance`. Income-statement accounts, negative amounts, invalid balance or transaction types, and dates after the period start are rejected. Query `ledger.OpeningBalance(ctx, accountID, year)`, `ledger.CurrentBalance(ctx, accountID, from, to)`, and `ledger.ClosingBalance(ctx, accountID, date)` for signed net balances (debits positive, credits negative) in the entity's reporting currency; foreign-currency balances will be added with FX.
+
 ## Exchange rates
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
@@ -109,7 +111,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Atomic journal and entry persistence through Laravel's database transaction context.
 - Entity-scoped references that reject duplicate posts with `ErrDuplicateReference`.
 - Account ownership checks and composite foreign keys preventing cross-entity entries.
-- A cumulative trial balance with exact net debit/credit totals and date filtering.
+- A trial balance with exact net debit/credit totals, period opening balances, and date filtering.
 
 Entity selection is explicit: `ForEntity(id)` scopes queries; your application must authorize access to that entity before calling it. A repeated journal reference is rejected, even when the payload matches; fetch/replay semantics are not yet provided. Calls inside an application transaction join it, so the outer commit determines durability.
 
@@ -128,7 +130,8 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Assignments, partial settlement and aging | Planned |
 | Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
-| Opening balances, adjusting periods and year-end closing | Planned |
+| Opening balances and account balance queries | Initial implementation (reporting currency; foreign balances come with FX) |
+| Adjusting periods and year-end closing | Planned |
 | Balance sheet, income statement, cash flow, account statements/schedules | Planned |
 | Ledger tamper detection, audit and repair workflows | Planned |
 | PHP database import and migration tooling | Planned |
