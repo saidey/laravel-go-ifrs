@@ -264,7 +264,7 @@ func TestFXMigrationUpgradesAndRetries(t *testing.T) {
 	defer conn.Close()
 	ctx := conn.Context(context.Background())
 	migrations := ifrs.Migrations()
-	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:2]}).Migrate(ctx); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:3]}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b := setup(t, ctx)
@@ -273,7 +273,7 @@ func TestFXMigrationUpgradesAndRetries(t *testing.T) {
 	}
 	// Re-run the FX migration step directly to verify idempotency.
 	for i := 0; i < 2; i++ {
-		if err := migrations[2].Run(ctx); err != nil {
+		if err := migrations[3].Run(ctx); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 	}
@@ -661,7 +661,7 @@ func TestFXPostingMigrationUpgradesAndRetries(t *testing.T) {
 	defer conn.Close()
 	ctx := conn.Context(context.Background())
 	migrations := ifrs.Migrations()
-	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:3]}).Migrate(ctx); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:4]}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b := setup(t, ctx)
@@ -683,7 +683,7 @@ func TestFXPostingMigrationUpgradesAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := migrations[3].Run(ctx); err != nil {
+		if err := migrations[4].Run(ctx); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 	}

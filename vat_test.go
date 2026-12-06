@@ -399,7 +399,7 @@ func TestVATMigrationRetryableAndUpgrades(t *testing.T) {
 	ctx := conn.Context(context.Background())
 
 	migrations := ifrs.Migrations()
-	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:2]}).Migrate(ctx); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:5]}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b := setup(t, ctx)
@@ -409,7 +409,7 @@ func TestVATMigrationRetryableAndUpgrades(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Re-running the VAT migration callback directly must be idempotent (retryable).
-	if err := migrations[2].Run(ctx); err != nil {
+	if err := migrations[5].Run(ctx); err != nil {
 		t.Fatalf("retryable migration failed: %v", err)
 	}
 

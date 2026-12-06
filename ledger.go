@@ -36,7 +36,13 @@ type Ledger struct{ entityID int64 }
 func ForEntity(entityID int64) *Ledger { return &Ledger{entityID: entityID} }
 
 func (l *Ledger) scope(table string) *db.Query {
-	return db.Table(table).WhereEq("entity_id", l.entityID).WhereNull("deleted_at")
+	query := db.Table(table).WhereEq("entity_id", l.entityID)
+	switch table {
+	case "ifrs_accounts", "ifrs_categories", "ifrs_periods", "ifrs_journals", "ifrs_entries", "ifrs_recycled_objects":
+		return query.WhereNull("deleted_at")
+	default:
+		return query
+	}
 }
 
 // lock serializes all library mutations for this entity, including closing a
