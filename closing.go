@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.laravel.com/db"
@@ -234,6 +234,26 @@ func (l *Ledger) TranslateBalances(ctx context.Context, periodID, forexAccountID
 			closingRates[c.ID] = rateRow.Rate
 		}
 
+		var reportingCurrency Currency
+		var reportingCurrencyID int64
+		err = l.scope("ifrs_currencies").WhereEq("code", entity.Currency).FirstInto(tx, &reportingCurrency)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			reportingCurrencyID = reportingCurrency.ID
+		}
+
+		closedPairs, err := l.closedAccountCurrencies(tx, period.ID)
+		if err != nil {
+			return err
+		}
+
+		sumsByAccount, err := l.sumClosingEntries(tx, period.ID, accountID)
+		if err != nil {
+			return err
+		}
+
 		acctQuery := l.scope("ifrs_accounts").WhereNotNull("currency_id")
 		if accountID > 0 {
 			acctQuery = acctQuery.WhereEq("id", accountID)
@@ -247,110 +267,31 @@ func (l *Ledger) TranslateBalances(ctx context.Context, periodID, forexAccountID
 			if account.ID == forexAccountID || account.CurrencyID == nil {
 				continue
 			}
-			if _, isForeignAcct := currencyByID[*account.CurrencyID]; !isForeignAcct {
-				// Account currency might be a foreign currency with no transactions in this period,
-				// or it might be the reporting currency; check if it's the reporting currency.
-				var acctCurrency Currency
-				err := l.scope("ifrs_currencies").WhereEq("id", *account.CurrencyID).FirstInto(tx, &acctCurrency)
-				if err != nil {
-					return err
-				}
-				if acctCurrency.Code == entity.Currency {
-					continue
-				}
+			if reportingCurrencyID > 0 && *account.CurrencyID == reportingCurrencyID {
+				continue
 			}
 
-			var acctCurrencyIDs []struct {
-				CurrencyID int64 `json:"currency_id"`
-			}
-			if err := db.Table("ifrs_entries as e").
-				Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
-				WhereEq("e.entity_id", l.entityID).
-				WhereEq("j.entity_id", l.entityID).
-				WhereEq("j.period_id", period.ID).
-				WhereEq("e.account_id", account.ID).
-				WhereNull("e.deleted_at").
-				WhereNull("j.deleted_at").
-				WhereNotNull("j.currency_id").
-				Select("j.currency_id").
-				Distinct().
-				OrderBy("j.currency_id").
-				GetInto(tx, &acctCurrencyIDs); err != nil {
-				return err
-			}
-
-			for _, cidRow := range acctCurrencyIDs {
-				currency, ok := currencyByID[cidRow.CurrencyID]
+			for _, entrySum := range sumsByAccount[account.ID] {
+				currency, ok := currencyByID[entrySum.currencyID]
 				if !ok {
 					continue
 				}
-
-				alreadyClosed, err := db.Table("ifrs_closing_transactions as ct").
-					Join("ifrs_entries as e", "ct.transaction_id", "=", "e.journal_id").
-					Join("ifrs_journals as j", "ct.transaction_id", "=", "j.id").
-					WhereEq("ct.entity_id", l.entityID).
-					WhereEq("e.entity_id", l.entityID).
-					WhereEq("j.entity_id", l.entityID).
-					WhereEq("ct.period_id", period.ID).
-					WhereEq("ct.currency_id", currency.ID).
-					WhereEq("e.account_id", account.ID).
-					WhereNull("e.deleted_at").
-					WhereNull("j.deleted_at").
-					Exists(tx)
-				if err != nil {
-					return err
+				if closedPairs[accountCurrencyKey{accountID: account.ID, currencyID: currency.ID}] {
+					continue
 				}
-				if alreadyClosed {
+				if entrySum.localBalance == 0 && entrySum.foreignNet == 0 {
 					continue
 				}
 
-				var entries []struct {
-					Debit         Amount `json:"debit"`
-					Credit        Amount `json:"credit"`
-					ForeignDebit  Amount `json:"foreign_debit"`
-					ForeignCredit Amount `json:"foreign_credit"`
-				}
-				if err := db.Table("ifrs_entries as e").
-					Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
-					WhereEq("e.entity_id", l.entityID).
-					WhereEq("j.entity_id", l.entityID).
-					WhereEq("j.period_id", period.ID).
-					WhereEq("e.account_id", account.ID).
-					WhereEq("j.currency_id", currency.ID).
-					WhereNull("e.deleted_at").
-					WhereNull("j.deleted_at").
-					Select("e.debit", "e.credit", "e.foreign_debit", "e.foreign_credit").
-					OrderBy("e.id").
-					GetInto(tx, &entries); err != nil {
-					return err
-				}
-
-				var localBalance, foreignNet Amount
-				for _, entry := range entries {
-					if entry.Debit < 0 || entry.Credit < 0 || entry.ForeignDebit < 0 || entry.ForeignCredit < 0 {
-						return ErrIntegrity
-					}
-					localBalance, err = localBalance.Add(entry.Debit - entry.Credit)
-					if err != nil {
-						return err
-					}
-					foreignNet, err = foreignNet.Add(entry.ForeignDebit - entry.ForeignCredit)
-					if err != nil {
-						return err
-					}
-				}
-				if localBalance == 0 && foreignNet == 0 {
-					continue
-				}
-
-				foreignBalance, err := foreignNet.MulRate(closingRates[currency.ID])
+				foreignBalance, err := entrySum.foreignNet.MulRate(closingRates[currency.ID])
 				if err != nil {
 					return err
 				}
-				if localBalance == Amount(math.MinInt64) {
-					return ErrOverflow
+				negLocal, err := negateAmount(entrySum.localBalance)
+				if err != nil {
+					return err
 				}
-				diff, err := foreignBalance.Add(-localBalance)
+				diff, err := foreignBalance.Add(negLocal)
 				if err != nil {
 					return err
 				}
@@ -365,7 +306,10 @@ func (l *Ledger) TranslateBalances(ctx context.Context, periodID, forexAccountID
 						{AccountID: forexAccountID, Credit: diff},
 					}
 				} else {
-					absDiff := -diff
+					absDiff, err := negateAmount(diff)
+					if err != nil {
+						return err
+					}
 					lines = []Line{
 						{AccountID: account.ID, Credit: absDiff},
 						{AccountID: forexAccountID, Debit: absDiff},
@@ -410,4 +354,121 @@ func (l *Ledger) TranslateBalances(ctx context.Context, periodID, forexAccountID
 		return nil, err
 	}
 	return created, nil
+}
+
+type accountCurrencyKey struct {
+	accountID  int64
+	currencyID int64
+}
+
+type closingEntrySum struct {
+	currencyID   int64
+	localBalance Amount
+	foreignNet   Amount
+}
+
+type closingEntrySumRow struct {
+	AccountID     int64  `db:"account_id"`
+	CurrencyID    int64  `db:"currency_id"`
+	Debit         string `db:"debit"`
+	Credit        string `db:"credit"`
+	ForeignDebit  string `db:"foreign_debit"`
+	ForeignCredit string `db:"foreign_credit"`
+}
+
+func (l *Ledger) closedAccountCurrencies(tx context.Context, periodID int64) (map[accountCurrencyKey]bool, error) {
+	var closedRows []struct {
+		AccountID  int64 `db:"account_id"`
+		CurrencyID int64 `db:"currency_id"`
+	}
+	if err := db.Table("ifrs_closing_transactions as ct").
+		Join("ifrs_entries as e", "ct.transaction_id", "=", "e.journal_id").
+		Join("ifrs_journals as j", "ct.transaction_id", "=", "j.id").
+		WhereEq("ct.entity_id", l.entityID).
+		WhereEq("e.entity_id", l.entityID).
+		WhereEq("j.entity_id", l.entityID).
+		WhereEq("ct.period_id", periodID).
+		WhereNull("e.deleted_at").
+		WhereNull("j.deleted_at").
+		Select("e.account_id", "ct.currency_id").
+		Distinct().
+		GetInto(tx, &closedRows); err != nil {
+		return nil, err
+	}
+	closed := make(map[accountCurrencyKey]bool, len(closedRows))
+	for _, row := range closedRows {
+		closed[accountCurrencyKey{accountID: row.AccountID, currencyID: row.CurrencyID}] = true
+	}
+	return closed, nil
+}
+
+func (l *Ledger) sumClosingEntries(tx context.Context, periodID, accountID int64) (map[int64][]closingEntrySum, error) {
+	q := db.Table("ifrs_entries as e").
+		Join("ifrs_journals as j", "e.journal_id", "=", "j.id").
+		WhereEq("e.entity_id", l.entityID).
+		WhereEq("j.entity_id", l.entityID).
+		WhereEq("j.period_id", periodID).
+		WhereNull("e.deleted_at").
+		WhereNull("j.deleted_at").
+		WhereNotNull("j.currency_id")
+	if accountID > 0 {
+		q = q.WhereEq("e.account_id", accountID)
+	}
+	var rows []closingEntrySumRow
+	err := q.Select("e.account_id", "j.currency_id").
+		SelectRaw("COALESCE(SUM(e.debit), 0) AS debit, COALESCE(SUM(e.credit), 0) AS credit, COALESCE(SUM(e.foreign_debit), 0) AS foreign_debit, COALESCE(SUM(e.foreign_credit), 0) AS foreign_credit").
+		GroupBy("e.account_id", "j.currency_id").
+		OrderBy("e.account_id").
+		OrderBy("j.currency_id").
+		GetInto(tx, &rows)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "integer overflow") {
+			return nil, ErrOverflow
+		}
+		return nil, err
+	}
+	sums := make(map[int64][]closingEntrySum)
+	for _, row := range rows {
+		debit, err := parseAggregatedAmount(row.Debit)
+		if err != nil {
+			return nil, err
+		}
+		credit, err := parseAggregatedAmount(row.Credit)
+		if err != nil {
+			return nil, err
+		}
+		foreignDebit, err := parseAggregatedAmount(row.ForeignDebit)
+		if err != nil {
+			return nil, err
+		}
+		foreignCredit, err := parseAggregatedAmount(row.ForeignCredit)
+		if err != nil {
+			return nil, err
+		}
+		if debit < 0 || credit < 0 || foreignDebit < 0 || foreignCredit < 0 {
+			return nil, ErrIntegrity
+		}
+		negCredit, err := negateAmount(credit)
+		if err != nil {
+			return nil, err
+		}
+		localBalance, err := debit.Add(negCredit)
+		if err != nil {
+			return nil, err
+		}
+		negForeignCredit, err := negateAmount(foreignCredit)
+		if err != nil {
+			return nil, err
+		}
+		foreignNet, err := foreignDebit.Add(negForeignCredit)
+		if err != nil {
+			return nil, err
+		}
+		sums[row.AccountID] = append(sums[row.AccountID], closingEntrySum{
+			currencyID:   row.CurrencyID,
+			localBalance: localBalance,
+			foreignNet:   foreignNet,
+		})
+	}
+	return sums, nil
 }

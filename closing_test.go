@@ -2,6 +2,7 @@ package ifrs_test
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	ifrs "github.com/saidey/laravel-go-ifrs"
@@ -342,5 +343,221 @@ func TestClosingMigrationRetry(t *testing.T) {
 	}
 	if err := db.Table("ifrs_closing_rates").WhereEq("id", 0).FirstInto(ctx, &struct{}{}); err == nil {
 		t.Fatal("expected no rows")
+	}
+}
+
+func TestClosingSingleAccountTranslation(t *testing.T) {
+	ctx := database(t, false)
+	entity, err := ifrs.CreateEntity(ctx, "Single Acct Co", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ifrs.ForEntity(entity.ID)
+	period, err := l.OpenFiscalYear(ctx, 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eur, err := l.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	histRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-12-30", parseRate(t, "1.10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-12-31", "", parseRate(t, "1.00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bankEUR, err := l.CreateAccount(ctx, "1000", "EUR Bank", ifrs.Bank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAccountCurrency(ctx, bankEUR.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	arEUR, err := l.CreateAccount(ctx, "1100", "EUR AR", ifrs.Receivable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAccountCurrency(ctx, arEUR.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	sales, err := l.CreateAccount(ctx, "4000", "Sales", ifrs.OperatingRevenue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forex, err := l.CreateAccount(ctx, "3900", "Forex", ifrs.Equity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.Post(ctx, ifrs.Journal{
+		CurrencyID:     eur.ID,
+		ExchangeRateID: histRate.ID,
+		Reference:      "EUR-1",
+		Date:           "2026-06-01",
+		Narration:      "EUR deposit",
+		Lines: []ifrs.Line{
+			{AccountID: bankEUR.ID, Debit: amount(t, "100")},
+			{AccountID: sales.ID, Credit: amount(t, "100")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Post(ctx, ifrs.Journal{
+		CurrencyID:     eur.ID,
+		ExchangeRateID: histRate.ID,
+		Reference:      "EUR-2",
+		Date:           "2026-06-02",
+		Narration:      "EUR receivable",
+		Lines: []ifrs.Line{
+			{AccountID: arEUR.ID, Debit: amount(t, "200")},
+			{AccountID: sales.ID, Credit: amount(t, "200")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.CreateClosingRate(ctx, period.ID, closeRate.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AdjustPeriod(ctx, period.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Translate only bankEUR.
+	single, err := l.TranslateBalances(ctx, period.ID, forex.ID, bankEUR.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(single) != 1 {
+		t.Fatalf("expected 1 closing transaction for single account, got %d", len(single))
+	}
+	gotBank, err := l.ClosingBalance(ctx, bankEUR.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBank != amount(t, "100") {
+		t.Fatalf("bankEUR closing balance = %s, want 100.0000", gotBank)
+	}
+	// arEUR must remain untranslated (200 * 1.10 = 220).
+	gotAR, err := l.ClosingBalance(ctx, arEUR.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAR != amount(t, "220") {
+		t.Fatalf("arEUR closing balance = %s, want 220.0000", gotAR)
+	}
+
+	// Translating all accounts should now translate only arEUR.
+	rest, err := l.TranslateBalances(ctx, period.ID, forex.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 1 {
+		t.Fatalf("expected 1 remaining closing transaction, got %d", len(rest))
+	}
+	gotAR, err = l.ClosingBalance(ctx, arEUR.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAR != amount(t, "200") {
+		t.Fatalf("arEUR closing balance after full run = %s, want 200.0000", gotAR)
+	}
+}
+
+func TestClosingConcurrentTranslation(t *testing.T) {
+	ctx := database(t, false)
+	entity, err := ifrs.CreateEntity(ctx, "Concurrent Close Co", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ifrs.ForEntity(entity.ID)
+	period, err := l.OpenFiscalYear(ctx, 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eur, err := l.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	histRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-12-30", parseRate(t, "1.10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-12-31", "", parseRate(t, "1.00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bankEUR, err := l.CreateAccount(ctx, "1000", "EUR Bank", ifrs.Bank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAccountCurrency(ctx, bankEUR.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	sales, err := l.CreateAccount(ctx, "4000", "Sales", ifrs.OperatingRevenue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forex, err := l.CreateAccount(ctx, "3900", "Forex", ifrs.Equity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.Post(ctx, ifrs.Journal{
+		CurrencyID:     eur.ID,
+		ExchangeRateID: histRate.ID,
+		Reference:      "EUR-CONC-1",
+		Date:           "2026-06-01",
+		Narration:      "EUR deposit",
+		Lines: []ifrs.Line{
+			{AccountID: bankEUR.ID, Debit: amount(t, "100")},
+			{AccountID: sales.ID, Credit: amount(t, "100")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateClosingRate(ctx, period.ID, closeRate.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AdjustPeriod(ctx, period.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([][]ifrs.ClosingTransaction, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = l.TranslateBalances(ctx, period.ID, forex.ID, 0)
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d TranslateBalances failed: %v", i, err)
+		}
+	}
+	if totalCreated := len(results[0]) + len(results[1]); totalCreated != 1 {
+		t.Fatalf("expected exactly 1 closing transaction across both goroutines, got %d (%d + %d)", totalCreated, len(results[0]), len(results[1]))
+	}
+	allCT, err := l.ClosingTransactions(ctx, period.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allCT) != 1 {
+		t.Fatalf("expected 1 persisted closing transaction, got %d", len(allCT))
+	}
+	gotBank, err := l.ClosingBalance(ctx, bankEUR.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBank != amount(t, "100") {
+		t.Fatalf("bankEUR closing balance = %s, want 100.0000", gotBank)
 	}
 }
