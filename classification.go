@@ -50,3 +50,71 @@ func (t AccountType) isIncomeStatement() bool {
 	}
 	return false
 }
+
+// Label returns the default Eloquent IFRS display name for a statement section.
+func (s StatementSection) Label() string {
+	switch s {
+	case Assets:
+		return "Assets"
+	case Liabilities:
+		return "Liabilities"
+	case StatementEquity:
+		return "Equity"
+	case StatementReconciliation:
+		return "Reconciliation"
+	case OperatingRevenues:
+		return "Operating Revenues"
+	case NonOperatingRevenues:
+		return "Non Operating Revenues"
+	case OperatingExpenses:
+		return "Operating Expenses"
+	case NonOperatingExpenses:
+		return "Non Operating Expenses"
+	default:
+		return string(s)
+	}
+}
+
+// Label returns the default Eloquent IFRS display name for an account type.
+func (t AccountType) Label() string {
+	switch t {
+	case NonCurrentAsset:
+		return "Non Current Asset"
+	case ContraAsset:
+		return "Contra Asset"
+	case Inventory:
+		return "Inventory"
+	case Bank:
+		return "Bank"
+	case CurrentAsset:
+		return "Current Asset"
+	case Receivable:
+		return "Receivable"
+	case NonCurrentLiability:
+		return "Non Current Liability"
+	case Control:
+		return "Control"
+	case CurrentLiability:
+		return "Current Liability"
+	case Payable:
+		return "Payable"
+	case Equity:
+		return "Equity"
+	case OperatingRevenue:
+		return "Operating Revenue"
+	case OperatingExpense:
+		return "Operating Expense"
+	case NonOperatingRevenue:
+		return "Non Operating Revenue"
+	case DirectExpense:
+		return "Direct Expense"
+	case OverheadExpense:
+		return "Overhead Expense"
+	case OtherExpense:
+		return "Other Expense"
+	case Reconciliation:
+		return "Reconciliation"
+	default:
+		return string(t)
+	}
+}

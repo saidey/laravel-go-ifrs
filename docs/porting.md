@@ -29,6 +29,8 @@ Only posted journals and entries are stored. Draft document editing, reversals, 
 
 The report validates individual entry sides and the final trial balance. This is a limited consistency check, not cryptographic tamper detection: balanced direct database changes may remain undetected.
 
+`IncomeStatement(ctx, from, to)` and `BalanceSheet(ctx, asAt)` mirror Eloquent IFRS's section → category → account grouping, section/total names, and sign conventions in the entity's reporting currency (reading the reporting-currency `debit`/`credit` columns). Soft-deleted entities, accounts, categories, journals, and entries remain included so financial history is preserved. Section totals use `debit - credit` signs (revenues and liabilities negative; assets and expenses positive), while `IncomeStatement.Results` (`GrossProfit`, `TotalRevenue`, `NetProfit`) and `BalanceSheet.Results.TotalEquity` use natural profit/equity signs. Opening balances and year-end closing are not yet implemented; until that work lands, `BalanceSheet` aggregates cumulative balances through `asAt`, includes the cumulative income-statement result (`NetProfit`) in Equity, and verifies that the accounting equation (`Assets + Liabilities + Reconciliation + Equity + NetProfit == 0`) holds.
+
 ## Milestones and acceptance criteria
 
 1. **Ledger foundation (initial implementation).** Package registration, migrations, account types, reporting periods, atomic journals, exact arithmetic, duplicate rejection, entity constraints, and trial balance. Tests cover the Laravel integration, explicit tax splits from upstream examples, period boundaries, rollback, and concurrent duplicate requests. Test PostgreSQL/MySQL before claiming support beyond SQLite.

@@ -128,6 +128,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Entity-scoped references that reject duplicate posts with `ErrDuplicateReference`.
 - Account ownership checks and composite foreign keys preventing cross-entity entries.
 - A trial balance with exact net debit/credit totals, period opening balances, and date filtering.
+- `IncomeStatement(ctx, from, to)` and `BalanceSheet(ctx, asAt)` in the entity's reporting currency with Eloquent IFRS section → category → account grouping, sign conventions, current result in equity, and soft-deleted history preserved (opening balances and year-end closing are not yet implemented, so `BalanceSheet` uses cumulative balances through `asAt`).
 
 Entity selection is explicit: `ForEntity(id)` scopes queries; your application must authorize access to that entity before calling it. A repeated journal reference is rejected, even when the payload matches; fetch/replay semantics are not yet provided. Calls inside an application transaction join it, so the outer commit determines durability.
 
@@ -149,7 +150,8 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Opening balances and account balance queries | Initial implementation (reporting currency; foreign balances come with FX) |
 | Reporting period status lifecycle (`OPEN`, `ADJUSTING`, `CLOSED`, reopen) | Initial implementation |
 | Closing entries and year-end retained earnings | Planned |
-| Balance sheet, income statement, cash flow, account statements/schedules | Planned |
+| Balance sheet and income statement | Initial implementation (no opening balances yet) |
+| Cash flow, account statements/schedules | Planned |
 | Ledger tamper detection, audit and repair workflows | Planned |
 | PHP database import and migration tooling | Planned |
 

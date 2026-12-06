@@ -255,6 +255,92 @@ type TrialBalance struct {
 	TotalCredit Amount            `json:"total_credit"`
 }
 
+// StatementAccount holds an account and its reporting-currency balance (debit - credit)
+// within a financial statement category.
+type StatementAccount struct {
+	Account Account `json:"account"`
+	Balance Amount  `json:"balance"`
+}
+
+// StatementCategory groups non-zero accounts within a financial statement section.
+// Uncategorized accounts use ID 0 and the account type's default display label.
+type StatementCategory struct {
+	ID       int64              `json:"id"`
+	Name     string             `json:"name"`
+	Total    Amount             `json:"total"`
+	Accounts []StatementAccount `json:"accounts"`
+}
+
+// StatementSectionGroup represents a financial statement section with its categories and total.
+type StatementSectionGroup struct {
+	Section    StatementSection    `json:"section"`
+	Name       string              `json:"name"`
+	Total      Amount              `json:"total"`
+	Categories []StatementCategory `json:"categories"`
+}
+
+// IncomeStatementResults holds the computed profit subtotals for an income statement.
+// Profits are positive and losses are negative, matching Eloquent IFRS.
+type IncomeStatementResults struct {
+	GrossProfit  Amount `json:"gross_profit"`
+	TotalRevenue Amount `json:"total_revenue"`
+	NetProfit    Amount `json:"net_profit"`
+}
+
+// IncomeStatement summarizes revenues and expenses over [From, To] inclusive
+// in the entity's reporting currency. Section totals follow debit-minus-credit
+// sign conventions (revenues negative, expenses positive).
+type IncomeStatement struct {
+	EntityID int64                       `json:"entity_id"`
+	Currency string                      `json:"currency"`
+	From     string                      `json:"from"`
+	To       string                      `json:"to"`
+	Sections []StatementSectionGroup     `json:"sections"`
+	Totals   map[StatementSection]Amount `json:"totals"`
+	Results  IncomeStatementResults      `json:"results"`
+}
+
+// Section returns the named section group from the income statement.
+func (r IncomeStatement) Section(s StatementSection) (StatementSectionGroup, bool) {
+	for _, group := range r.Sections {
+		if group.Section == s {
+			return group, true
+		}
+	}
+	return StatementSectionGroup{}, false
+}
+
+// BalanceSheetResults holds the computed totals for a balance sheet.
+// NetProfit is the cumulative income-statement result in debit-minus-credit sign
+// (profit negative, loss positive), matching Eloquent IFRS.
+type BalanceSheetResults struct {
+	NetAssets   Amount `json:"net_assets"`
+	NetProfit   Amount `json:"net_profit"`
+	TotalEquity Amount `json:"total_equity"`
+	Balanced    bool   `json:"balanced"`
+}
+
+// BalanceSheet summarizes assets, liabilities, equity (including NetProfit), and
+// reconciliation accounts through AsAt inclusive in the entity's reporting currency.
+type BalanceSheet struct {
+	EntityID int64                       `json:"entity_id"`
+	Currency string                      `json:"currency"`
+	AsAt     string                      `json:"as_at"`
+	Sections []StatementSectionGroup     `json:"sections"`
+	Totals   map[StatementSection]Amount `json:"totals"`
+	Results  BalanceSheetResults         `json:"results"`
+}
+
+// Section returns the named section group from the balance sheet.
+func (r BalanceSheet) Section(s StatementSection) (StatementSectionGroup, bool) {
+	for _, group := range r.Sections {
+		if group.Section == s {
+			return group, true
+		}
+	}
+	return StatementSectionGroup{}, false
+}
+
 // RecycledObject identifies an object recorded for recycling.
 type RecycledObject struct {
 	ID             int64      `json:"id"`
