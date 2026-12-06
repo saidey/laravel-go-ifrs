@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/db/sqlite"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -135,6 +136,109 @@ func TestCategoriesMigrationUpgradesExistingBooks(t *testing.T) {
 	}
 	if _, err := b.ledger.Post(ctx, b.sale(t, "after-upgrade")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCategoriesRollbackRoundTrip(t *testing.T) {
+	conn, err := db.Open(db.Config{URL: "sqlite:" + filepath.ToSlash(filepath.Join(t.TempDir(), "rollback.sqlite"))}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := conn.Context(context.Background())
+	migrations := ifrs.Migrations()
+	migrator := db.Migrator{DB: conn, Migrations: migrations}
+	if _, err := migrator.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b := setup(t, ctx)
+	for _, item := range []struct {
+		name    string
+		kind    ifrs.AccountType
+		account int64
+	}{{"Banks", ifrs.Bank, b.bank.ID}, {"Revenue", ifrs.OperatingRevenue, b.revenue.ID}} {
+		category, err := b.ledger.CreateCategory(ctx, item.name, item.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.ledger.AssignCategory(ctx, item.account, category.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.ledger.Post(ctx, b.sale(t, "rollback")); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		ID, EntityID, JournalID, AccountID, Debit, Credit int64
+	}
+	var categories []ifrs.Category
+	var accounts []ifrs.Account
+	var entries []entry
+	read := func(table string, dest any) {
+		t.Helper()
+		if err := db.Table(table).OrderBy("id").GetInto(ctx, dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("ifrs_categories", &categories)
+	read("ifrs_accounts", &accounts)
+	read("ifrs_entries", &entries)
+	if len(categories) != 2 || len(accounts) != 2 || len(entries) != 2 {
+		t.Fatal("missing exported categories, assignments, or ledger entries")
+	}
+	for _, statement := range []string{
+		"PRAGMA foreign_keys = OFF",
+		"CREATE TABLE accounts_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER NOT NULL REFERENCES ifrs_entities(id), code VARCHAR(50) NOT NULL, name VARCHAR(200) NOT NULL, type VARCHAR(32) NOT NULL, UNIQUE(entity_id, code), UNIQUE(entity_id, id))",
+		"INSERT INTO accounts_backup (id, entity_id, code, name, type) SELECT id, entity_id, code, name, type FROM ifrs_accounts",
+		"DROP TABLE ifrs_accounts",
+		"ALTER TABLE accounts_backup RENAME TO ifrs_accounts",
+		"DROP TABLE ifrs_categories",
+		"DELETE FROM migrations WHERE migration = '2026_12_06_000002_create_categories'",
+		"PRAGMA foreign_keys = ON",
+	} {
+		if _, err := db.Exec(ctx, statement); err != nil {
+			t.Fatalf("rollback %s: %v", statement, err)
+		}
+	}
+	checkForeignKeys := func() {
+		t.Helper()
+		rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		if rows.Next() {
+			t.Fatal("foreign key integrity check failed")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkForeignKeys()
+	if ran, err := migrator.Migrate(ctx); err != nil || ran != 1 {
+		t.Fatalf("re-upgrade: ran %d: %v", ran, err)
+	}
+	for _, category := range categories {
+		if _, err := db.Exec(ctx, "INSERT INTO ifrs_categories (id, entity_id, name, type) VALUES (?, ?, ?, ?)", category.ID, category.EntityID, category.Name, category.Type); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, account := range accounts {
+		if account.CategoryID != nil {
+			if _, err := db.Exec(ctx, "UPDATE ifrs_accounts SET category_id = ? WHERE id = ? AND entity_id = ?", *account.CategoryID, account.ID, account.EntityID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkForeignKeys()
+	var restoredCategories []ifrs.Category
+	var restoredAccounts []ifrs.Account
+	var restoredEntries []entry
+	read("ifrs_categories", &restoredCategories)
+	read("ifrs_accounts", &restoredAccounts)
+	read("ifrs_entries", &restoredEntries)
+	if !reflect.DeepEqual(categories, restoredCategories) || !reflect.DeepEqual(accounts, restoredAccounts) || !reflect.DeepEqual(entries, restoredEntries) {
+		t.Fatalf("round trip changed data: categories=%+v accounts=%+v entries=%+v", restoredCategories, restoredAccounts, restoredEntries)
 	}
 }
 
