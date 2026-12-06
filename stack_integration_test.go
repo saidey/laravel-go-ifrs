@@ -2,6 +2,7 @@ package ifrs_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/saidey/laravel-go-ifrs"
@@ -490,5 +491,255 @@ func TestCrossFeatureTrialBalanceAndBalanceSheetWithAllFeatures(t *testing.T) {
 	// NetAssets = 1200.00; Equity = 1000.00; NetProfit = 200.00 (220 revenue - 20 expense); TotalEquity = 1200.00
 	if bs.Results.NetAssets != amount(t, "1200") || bs.Results.TotalEquity != amount(t, "1200") || bs.Results.NetProfit != amount(t, "-200") {
 		t.Fatalf("BS Results = %+v, want NetAssets=1200 TotalEquity=1200 NetProfit=-200", bs.Results)
+	}
+}
+
+func TestCrossFeatureAgingScheduleExcludesNonReceivableClosingTranslations(t *testing.T) {
+	ctx := database(t, false)
+	entity, err := ifrs.CreateEntity(ctx, "Closing Aging Co", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ifrs.ForEntity(entity.ID)
+	period, err := l.OpenFiscalYear(ctx, 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eur, err := l.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-12-30", parseRate(t, "1.10")); err != nil {
+		t.Fatal(err)
+	}
+	closingRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-12-31", "", parseRate(t, "1.25"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bankEUR, err := l.CreateAccount(ctx, "1000", "EUR Bank", ifrs.Bank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAccountCurrency(ctx, bankEUR.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	recUSD, err := l.CreateAccount(ctx, "1100", "USD Receivable", ifrs.Receivable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payUSD, err := l.CreateAccount(ctx, "2000", "USD Payable", ifrs.Payable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sales, err := l.CreateAccount(ctx, "4000", "Sales", ifrs.OperatingRevenue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expense, err := l.CreateAccount(ctx, "5000", "Expense", ifrs.OperatingExpense)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forex, err := l.CreateAccount(ctx, "3900", "Forex Reserve", ifrs.Equity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Post a foreign-currency bank transaction (100 EUR @ 1.10 = 110 USD).
+	if _, err := l.Post(ctx, ifrs.Journal{
+		CurrencyID: eur.ID,
+		Reference:  "BNK-EUR-1",
+		Date:       "2026-11-15",
+		Narration:  "EUR receipt",
+		Lines: []ifrs.Line{
+			{AccountID: bankEUR.ID, Debit: amount(t, "100")},
+			{AccountID: sales.ID, Credit: amount(t, "100")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Post reporting-currency receivable invoice and payable bill.
+	if _, err := l.Post(ctx, ifrs.Journal{
+		Type:          ifrs.ClientInvoice,
+		MainAccountID: recUSD.ID,
+		Reference:     "INV-USD-1",
+		Date:          "2026-11-01",
+		Narration:     "USD invoice",
+		Lines: []ifrs.Line{
+			{AccountID: recUSD.ID, Debit: amount(t, "250")},
+			{AccountID: sales.ID, Credit: amount(t, "250")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Post(ctx, ifrs.Journal{
+		Type:          ifrs.SupplierBill,
+		MainAccountID: payUSD.ID,
+		Reference:     "BILL-USD-1",
+		Date:          "2026-12-01",
+		Narration:     "USD bill",
+		Lines: []ifrs.Line{
+			{AccountID: expense.ID, Debit: amount(t, "80")},
+			{AccountID: payUSD.ID, Credit: amount(t, "80")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.TransitionPeriod(ctx, period.ID, ifrs.PeriodAdjusting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateClosingRate(ctx, period.ID, closingRate.ID); err != nil {
+		t.Fatal(err)
+	}
+	cts, err := l.TranslateBalances(ctx, period.ID, forex.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cts) != 1 {
+		t.Fatalf("len(closingTransactions) = %d, want 1", len(cts))
+	}
+
+	// Closing journals on bank/equity accounts must NOT appear in receivable or payable schedules.
+	agingRec, err := l.AgingSchedule(ctx, ifrs.Receivable, "2026-12-31", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agingRec.Accounts) != 1 || agingRec.Accounts[0].Account.ID != recUSD.ID {
+		t.Fatalf("AgingSchedule(Receivable) accounts = %+v, want only recUSD (%d)", agingRec.Accounts, recUSD.ID)
+	}
+	if agingRec.Total != amount(t, "250") {
+		t.Fatalf("AgingSchedule(Receivable) Total = %s, want 250.0000", agingRec.Total)
+	}
+
+	schedRec, err := l.AccountSchedule(ctx, recUSD.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedRec.Transactions) != 1 || strings.HasPrefix(schedRec.Transactions[0].Reference, "FX-CLOSE-") {
+		t.Fatalf("AccountSchedule(recUSD) unexpected transactions: %+v", schedRec.Transactions)
+	}
+
+	agingPay, err := l.AgingSchedule(ctx, ifrs.Payable, "2026-12-31", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agingPay.Accounts) != 1 || agingPay.Accounts[0].Account.ID != payUSD.ID {
+		t.Fatalf("AgingSchedule(Payable) accounts = %+v, want only payUSD (%d)", agingPay.Accounts, payUSD.ID)
+	}
+	if agingPay.Total != amount(t, "80") {
+		t.Fatalf("AgingSchedule(Payable) Total = %s, want 80.0000", agingPay.Total)
+	}
+
+	schedPay, err := l.AccountSchedule(ctx, payUSD.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedPay.Transactions) != 1 || strings.HasPrefix(schedPay.Transactions[0].Reference, "FX-CLOSE-") {
+		t.Fatalf("AccountSchedule(payUSD) unexpected transactions: %+v", schedPay.Transactions)
+	}
+}
+
+func TestCrossFeatureForeignCurrencyReceivableAccountScheduleAfterTranslation(t *testing.T) {
+	ctx := database(t, false)
+	entity, err := ifrs.CreateEntity(ctx, "FX Rec Schedule Co", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ifrs.ForEntity(entity.ID)
+	period, err := l.OpenFiscalYear(ctx, 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eur, err := l.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-12-30", parseRate(t, "1.10")); err != nil {
+		t.Fatal(err)
+	}
+	closingRate, err := l.CreateExchangeRate(ctx, eur.ID, "2026-12-31", "", parseRate(t, "1.25"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	arEUR, err := l.CreateAccount(ctx, "1100", "EUR Receivable", ifrs.Receivable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAccountCurrency(ctx, arEUR.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	sales, err := l.CreateAccount(ctx, "4000", "Sales", ifrs.OperatingRevenue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forex, err := l.CreateAccount(ctx, "3900", "Forex Reserve", ifrs.Equity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Post 100 EUR invoice @ 1.10 = 110.0000 USD.
+	if _, err := l.Post(ctx, ifrs.Journal{
+		Type:          ifrs.ClientInvoice,
+		MainAccountID: arEUR.ID,
+		CurrencyID:    eur.ID,
+		Reference:     "INV-EUR-1",
+		Date:          "2026-11-01",
+		Narration:     "EUR invoice",
+		Lines: []ifrs.Line{
+			{AccountID: arEUR.ID, Debit: amount(t, "100")},
+			{AccountID: sales.ID, Credit: amount(t, "100")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Translate at year-end closing rate 1.25 (100 * 1.25 = 125.0000 USD, diff = +15.0000 USD).
+	if _, err := l.TransitionPeriod(ctx, period.ID, ifrs.PeriodAdjusting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateClosingRate(ctx, period.ID, closingRate.ID); err != nil {
+		t.Fatal(err)
+	}
+	cts, err := l.TranslateBalances(ctx, period.ID, forex.ID, arEUR.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cts) != 1 {
+		t.Fatalf("len(closingTransactions) = %d, want 1", len(cts))
+	}
+
+	// AccountSchedule reports in the entity's reporting currency (USD) and reflects the translated 125.0000 USD balance.
+	sched, err := l.AccountSchedule(ctx, arEUR.ID, "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sched.Currency != "USD" {
+		t.Fatalf("AccountSchedule Currency = %q, want USD", sched.Currency)
+	}
+	if sched.Balances.OriginalAmount != amount(t, "125") || sched.Balances.UnclearedAmount != amount(t, "125") {
+		t.Fatalf("AccountSchedule Balances = %+v, want OriginalAmount=125 UnclearedAmount=125", sched.Balances)
+	}
+	if len(sched.Transactions) != 2 {
+		t.Fatalf("len(AccountSchedule.Transactions) = %d, want 2: %+v", len(sched.Transactions), sched.Transactions)
+	}
+	if sched.Transactions[0].TransactionType != ifrs.ClientInvoice || sched.Transactions[0].UnclearedAmount != amount(t, "110") {
+		t.Fatalf("item[0] = %+v, want ClientInvoice 110.0000", sched.Transactions[0])
+	}
+	if sched.Transactions[1].TransactionType != ifrs.JournalEntry || sched.Transactions[1].UnclearedAmount != amount(t, "15") {
+		t.Fatalf("item[1] = %+v, want JournalEntry 15.0000", sched.Transactions[1])
+	}
+
+	aging, err := l.AgingSchedule(ctx, ifrs.Receivable, "2026-12-31", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aging.Total != amount(t, "125") {
+		t.Fatalf("AgingSchedule Total = %s, want 125.0000", aging.Total)
+	}
+	if aging.Balances["31 - 90 days"] != amount(t, "110") || aging.Balances["current"] != amount(t, "15") {
+		t.Fatalf("AgingSchedule Balances = %+v, want 31-90 days=110 current=15", aging.Balances)
 	}
 }
