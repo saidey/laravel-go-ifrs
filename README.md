@@ -78,7 +78,9 @@ Create books with `CreateEntity(ctx, name, currency)`, then call `ledger.CreateA
 
 Amounts have exactly four decimal places and use scaled signed integers in storage. `ParseAmount` rejects excess precision instead of rounding. `Amount(1)` means `0.0001`; construct currency amounts from decimal strings. JSON amounts are strings such as `"100.0000"`. Arithmetic that exceeds the signed 64-bit range returns `ErrOverflow`.
 
-To assign a category, call `CreateCategory` and `AssignCategory` on the entity ledger; pass category ID 0 to remove an assignment. The category type must match the account type. For transaction-specific account checks, set `Journal.Type` and `Journal.MainAccountID`. The main account must appear exactly once among the lines; remaining lines are checked as line accounts. Untyped journals retain general-journal behavior. Typed posting validates account types only; it does not implement document, VAT or settlement workflows.
+To assign a category, call `CreateCategory` and `AssignCategory` on the entity ledger; pass category ID 0 to remove an assignment. The category type must match the account type. For transaction-specific account checks, set `Journal.Type` and `Journal.MainAccountID`. The main account must appear exactly once among the lines; remaining lines are checked as line accounts. Untyped journals retain general-journal behavior.
+
+To apply VAT, create rates with `CreateVAT(ctx, code, name, rate, accountID)` (positive rates require a `Control` account; zero-rated VATs clear `account_id` to `nil`) and attach `VATIDs` to a `Line`. Exclusive lines post each non-zero VAT to its Control account; `VATInclusive` lines allow a single VAT and split the net line amount from the tax; `CompoundVAT` applies exclusive VATs sequentially on the running amount. Calculated amounts are recorded in `ifrs_applied_vats` and VAT entries carry `vat_id`, `folio_account_id`, and `line_entry_id`.
 
 ## Exchange rates
 
@@ -101,6 +103,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Explicit account codes, unique within each entity, and entity-scoped typed categories.
 - Optional transaction-specific account checks and default statement section classification.
 - Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
+- Entity-scoped VAT rates (`ifrs_vats`), applied VAT records (`ifrs_applied_vats`), exclusive/inclusive/compound line VAT calculation, and VAT ledger rows.
 - Non-overlapping reporting periods and a posting lock when a period closes.
 - Balanced general journals with multiple debit and credit lines.
 - Atomic journal and entry persistence through Laravel's database transaction context.
@@ -121,7 +124,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Recycling (soft delete, restore, destroy) | Initial implementation |
 | Configurable account codes, richer account queries | Planned |
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
-| VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
+| VAT calculation, inclusive/exclusive and compound VAT | Initial implementation (VAT model, applied VATs, calculation, ledger rows) |
 | Assignments, partial settlement and aging | Planned |
 | Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
@@ -149,7 +152,7 @@ For optional PostgreSQL or MySQL tests, set `IFRS_TEST_DATABASE_URL` to a **dedi
 
 ## Upgrading
 
-The account category and FX posting releases add fields to the exported `Account` and `Journal` structs (`Account.CategoryID`, `Account.CurrencyID`, `Journal.Type`, `Journal.MainAccountID`, `Journal.CurrencyID`, `Journal.ExchangeRateID`). Update callers to use keyed struct literals (for example, `Account{Code: "1000"}` and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
+The account category, FX posting, and VAT releases add fields to the exported `Account`, `Journal`, and `Line` structs (`Account.CategoryID`, `Account.CurrencyID`, `Journal.Type`, `Journal.MainAccountID`, `Journal.CurrencyID`, `Journal.ExchangeRateID`, `Line.VATIDs`, `Line.VATInclusive`, `Line.CompoundVAT`). Update callers to use keyed struct literals (for example, `Account{Code: "1000"}`, `Line{AccountID: bank.ID, Debit: value}`, and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
 
 ### Rolling back account categories
 

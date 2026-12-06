@@ -26,6 +26,9 @@ var (
 	ErrHangingTransactions  = errors.New("ifrs: account has existing transactions or balances")
 	ErrPostedTransaction    = errors.New("ifrs: cannot delete a posted transaction")
 	ErrDestroyed            = errors.New("ifrs: destroyed record cannot be restored")
+	ErrMissingVATAccount    = errors.New("ifrs: positive VAT rate requires a control account")
+	ErrVATAccountType       = errors.New("ifrs: VAT account must be of type CONTROL")
+	ErrVATNotAllowed        = errors.New("ifrs: transaction type does not allow VAT")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.
@@ -125,9 +128,32 @@ type Period struct {
 
 // Line contains exactly one positive Debit or Credit.
 type Line struct {
-	AccountID int64  `json:"account_id"`
-	Debit     Amount `json:"debit"`
-	Credit    Amount `json:"credit"`
+	AccountID    int64   `json:"account_id" db:"account_id"`
+	Debit        Amount  `json:"debit" db:"debit"`
+	Credit       Amount  `json:"credit" db:"credit"`
+	VATIDs       []int64 `json:"vat_ids,omitempty" db:"-"`
+	VATInclusive bool    `json:"vat_inclusive,omitempty" db:"-"`
+	CompoundVAT  bool    `json:"compound_vat,omitempty" db:"-"`
+}
+
+// VAT is an entity-scoped tax rate linked to a Control account when Rate > 0.
+// Rate is stored as a percentage with four decimal places (e.g. "16" for 16%).
+type VAT struct {
+	ID        int64  `json:"id" db:"id"`
+	EntityID  int64  `json:"entity_id" db:"entity_id"`
+	Code      string `json:"code" db:"code"`
+	Name      string `json:"name" db:"name"`
+	Rate      Amount `json:"rate" db:"rate"`
+	AccountID *int64 `json:"account_id" db:"account_id"`
+}
+
+// AppliedVAT records the calculated VAT amount applied to a posted entry.
+type AppliedVAT struct {
+	ID       int64  `json:"id" db:"id"`
+	EntityID int64  `json:"entity_id" db:"entity_id"`
+	EntryID  int64  `json:"entry_id" db:"entry_id"`
+	VATID    int64  `json:"vat_id" db:"vat_id"`
+	Amount   Amount `json:"amount" db:"amount"`
 }
 
 // Journal is a posting request. CurrencyID defaults to the entity's reporting

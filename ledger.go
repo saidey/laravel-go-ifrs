@@ -142,6 +142,56 @@ func (l *Ledger) AssignCategory(ctx context.Context, accountID, categoryID int64
 	})
 }
 
+// CreateVAT creates an entity-scoped VAT rate. Positive rates require a Control account.
+func (l *Ledger) CreateVAT(ctx context.Context, code, name string, rate Amount, accountID int64) (VAT, error) {
+	if !textValid(code, 50) || !textValid(name, 200) || rate < 0 || accountID < 0 {
+		return VAT{}, ErrInvalid
+	}
+	if rate > 0 && accountID == 0 {
+		return VAT{}, ErrMissingVATAccount
+	}
+	var vat VAT
+	err := db.Transaction(ctx, func(tx context.Context) error {
+		if _, err := l.lock(tx); err != nil {
+			return err
+		}
+		var acctValue any
+		var acctPtr *int64
+		if rate > 0 {
+			var account Account
+			err := l.scope("ifrs_accounts").WhereEq("id", accountID).FirstInto(tx, &account)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if account.Type != Control {
+				return ErrVATAccountType
+			}
+			idCopy := accountID
+			acctValue = accountID
+			acctPtr = &idCopy
+		}
+		id, err := db.Table("ifrs_vats").InsertGetID(tx, db.Values{
+			"entity_id":  l.entityID,
+			"account_id": acctValue,
+			"code":       code,
+			"name":       name,
+			"rate":       int64(rate),
+		})
+		if err != nil {
+			return err
+		}
+		vat = VAT{ID: id, EntityID: l.entityID, Code: code, Name: name, Rate: rate, AccountID: acctPtr}
+		return nil
+	})
+	if err != nil {
+		return VAT{}, err
+	}
+	return vat, nil
+}
+
 // OpenPeriod creates a non-overlapping period [start,end), allowing any fiscal
 // year start. Dates are calendar dates in YYYY-MM-DD, independent of timezone.
 func (l *Ledger) OpenPeriod(ctx context.Context, start, end string) (Period, error) {
@@ -205,9 +255,30 @@ func validateJournal(j Journal) error {
 		return ErrInvalid
 	}
 	var debit, credit Amount
+	hasVAT := false
 	for i, line := range j.Lines {
 		if line.AccountID <= 0 || line.Debit < 0 || line.Credit < 0 || (line.Debit == 0) == (line.Credit == 0) {
 			return fmt.Errorf("%w: line %d requires one positive debit or credit", ErrInvalid, i+1)
+		}
+		if len(line.VATIDs) == 0 {
+			if line.VATInclusive || line.CompoundVAT {
+				return fmt.Errorf("%w: line %d VAT flags require VAT IDs", ErrInvalid, i+1)
+			}
+		} else {
+			hasVAT = true
+			if line.VATInclusive && line.CompoundVAT {
+				return fmt.Errorf("%w: line %d cannot combine VATInclusive and CompoundVAT", ErrInvalid, i+1)
+			}
+			if line.VATInclusive && len(line.VATIDs) > 1 {
+				return fmt.Errorf("%w: line %d VATInclusive allows at most one VAT", ErrInvalid, i+1)
+			}
+			seenVAT := make(map[int64]bool, len(line.VATIDs))
+			for _, vatID := range line.VATIDs {
+				if vatID <= 0 || seenVAT[vatID] {
+					return fmt.Errorf("%w: line %d invalid or duplicate VAT ID %d", ErrInvalid, i+1, vatID)
+				}
+				seenVAT[vatID] = true
+			}
 		}
 		var err error
 		debit, err = debit.Add(line.Debit)
@@ -219,7 +290,7 @@ func validateJournal(j Journal) error {
 			return err
 		}
 	}
-	if debit != credit {
+	if !hasVAT && debit != credit {
 		return ErrUnbalanced
 	}
 	return nil
@@ -282,6 +353,15 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 			return err
 		}
 		seen := make(map[int64]Account)
+		seenVATs := make(map[int64]VAT)
+		type lineVATPlan struct {
+			vats       []VAT
+			taxes      []Amount
+			lineDebit  Amount
+			lineCredit Amount
+		}
+		vatPlans := make([]lineVATPlan, len(journal.Lines))
+		var totalDebit, totalCredit Amount
 		for i, line := range journal.Lines {
 			account, ok := seen[line.AccountID]
 			if !ok {
@@ -304,12 +384,101 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 					if !journal.Type.allowsMain(account.Type) {
 						return fmt.Errorf("%w: line %d, allowed types: %s", ErrMainAccount, i+1, journal.Type.allowedTypes(true))
 					}
+					if len(line.VATIDs) > 0 {
+						return fmt.Errorf("%w: main account line %d cannot carry VAT", ErrInvalid, i+1)
+					}
 				} else if !journal.Type.allowsLine(account.Type) {
 					return fmt.Errorf("%w: line %d, allowed types: %s", ErrLineAccount, i+1, journal.Type.allowedTypes(false))
 				}
 			}
+			lineDebit, lineCredit := line.Debit, line.Credit
+			if len(line.VATIDs) > 0 {
+				if journal.Type != "" && !journal.Type.allowsVAT() {
+					return ErrVATNotAllowed
+				}
+				vats := make([]VAT, len(line.VATIDs))
+				for j, vatID := range line.VATIDs {
+					vat, ok := seenVATs[vatID]
+					if !ok {
+						err := l.scope("ifrs_vats").WhereEq("id", vatID).FirstInto(tx, &vat)
+						if errors.Is(err, sql.ErrNoRows) {
+							return fmt.Errorf("%w: vat %d", ErrNotFound, vatID)
+						}
+						if err != nil {
+							return err
+						}
+						seenVATs[vatID] = vat
+					}
+					vats[j] = vat
+				}
+				base := line.Debit + line.Credit
+				taxes, err := CalculateLineVAT(base, vats, line.VATInclusive, line.CompoundVAT)
+				if err != nil {
+					return err
+				}
+				if line.VATInclusive {
+					if line.Debit > 0 {
+						lineDebit -= taxes[0]
+					} else {
+						lineCredit -= taxes[0]
+					}
+				}
+				vatPlans[i] = lineVATPlan{vats: vats, taxes: taxes, lineDebit: lineDebit, lineCredit: lineCredit}
+				for _, tax := range taxes {
+					if line.Debit > 0 {
+						totalDebit, err = totalDebit.Add(tax)
+					} else {
+						totalCredit, err = totalCredit.Add(tax)
+					}
+					if err != nil {
+						return err
+					}
+				}
+			}
+			var err error
+			totalDebit, err = totalDebit.Add(lineDebit)
+			if err != nil {
+				return err
+			}
+			totalCredit, err = totalCredit.Add(lineCredit)
+			if err != nil {
+				return err
+			}
 		}
-		repDebits, repCredits, err := convertLines(journal.Lines, fx.rate)
+		if totalDebit != totalCredit {
+			return ErrUnbalanced
+		}
+		var allFXLines []Line
+		lineEntryIdx := make([]int, len(journal.Lines))
+		vatEntryIdx := make([][]int, len(journal.Lines))
+		for i, line := range journal.Lines {
+			plan := vatPlans[i]
+			ld, lc := line.Debit, line.Credit
+			if len(plan.vats) > 0 {
+				ld, lc = plan.lineDebit, plan.lineCredit
+			}
+			lineEntryIdx[i] = len(allFXLines)
+			allFXLines = append(allFXLines, Line{Debit: ld, Credit: lc})
+			if len(plan.vats) > 0 {
+				vatEntryIdx[i] = make([]int, len(plan.vats))
+				for j, vat := range plan.vats {
+					tax := plan.taxes[j]
+					if tax == 0 || vat.AccountID == nil {
+						vatEntryIdx[i][j] = -1
+						continue
+					}
+					var vd, vc Amount
+					if line.Debit > 0 {
+						vd = tax
+					} else {
+						vc = tax
+					}
+					vatEntryIdx[i][j] = len(allFXLines)
+					allFXLines = append(allFXLines, Line{Debit: vd, Credit: vc})
+				}
+			}
+		}
+		repDebits, repCredits, err := convertLines(allFXLines, fx.rate)
 		if err != nil {
 			return err
 		}
@@ -328,19 +497,66 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		if err != nil {
 			return err
 		}
-		entries := make([]db.Values, len(journal.Lines))
+		var plainEntries, vatEntries, appliedVATs []db.Values
 		for i, line := range journal.Lines {
-			entries[i] = db.Values{
-				"entity_id":      l.entityID,
-				"journal_id":     journalID,
-				"account_id":     line.AccountID,
-				"debit":          int64(repDebits[i]),
-				"credit":         int64(repCredits[i]),
-				"foreign_debit":  int64(line.Debit),
-				"foreign_credit": int64(line.Credit),
+			plan := vatPlans[i]
+			lIdx := lineEntryIdx[i]
+			if len(plan.vats) == 0 {
+				plainEntries = append(plainEntries, db.Values{
+					"entity_id": l.entityID, "journal_id": journalID, "account_id": line.AccountID,
+					"debit": int64(repDebits[lIdx]), "credit": int64(repCredits[lIdx]),
+					"foreign_debit": int64(allFXLines[lIdx].Debit), "foreign_credit": int64(allFXLines[lIdx].Credit),
+				})
+				continue
+			}
+			entryID, err := db.Table("ifrs_entries").InsertGetID(tx, db.Values{
+				"entity_id": l.entityID, "journal_id": journalID, "account_id": line.AccountID,
+				"debit": int64(repDebits[lIdx]), "credit": int64(repCredits[lIdx]),
+				"foreign_debit": int64(allFXLines[lIdx].Debit), "foreign_credit": int64(allFXLines[lIdx].Credit),
+			})
+			if err != nil {
+				return err
+			}
+			var folioAccount any
+			if line.VATInclusive {
+				folioAccount = line.AccountID
+			} else if journal.MainAccountID > 0 {
+				folioAccount = journal.MainAccountID
+			}
+			for j, vat := range plan.vats {
+				tax := plan.taxes[j]
+				appliedVATs = append(appliedVATs, db.Values{
+					"entity_id": l.entityID, "entry_id": entryID,
+					"vat_id": vat.ID, "amount": int64(tax),
+				})
+				vIdx := vatEntryIdx[i][j]
+				if vIdx < 0 {
+					continue
+				}
+				vatEntries = append(vatEntries, db.Values{
+					"entity_id": l.entityID, "journal_id": journalID, "account_id": *vat.AccountID,
+					"debit": int64(repDebits[vIdx]), "credit": int64(repCredits[vIdx]),
+					"foreign_debit": int64(allFXLines[vIdx].Debit), "foreign_credit": int64(allFXLines[vIdx].Credit),
+					"vat_id": vat.ID, "folio_account_id": folioAccount, "line_entry_id": entryID,
+				})
 			}
 		}
-		return db.Table("ifrs_entries").Insert(tx, entries...)
+		if len(plainEntries) > 0 {
+			if err := db.Table("ifrs_entries").Insert(tx, plainEntries...); err != nil {
+				return err
+			}
+		}
+		if len(vatEntries) > 0 {
+			if err := db.Table("ifrs_entries").Insert(tx, vatEntries...); err != nil {
+				return err
+			}
+		}
+		if len(appliedVATs) > 0 {
+			if err := db.Table("ifrs_applied_vats").Insert(tx, appliedVATs...); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err

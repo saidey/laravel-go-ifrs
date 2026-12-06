@@ -55,6 +55,14 @@ func (t TransactionType) allowsLine(a AccountType) bool {
 	return false
 }
 
+func (t TransactionType) allowsVAT() bool {
+	switch t {
+	case ClientReceipt, SupplierPayment, ContraEntry:
+		return false
+	}
+	return true
+}
+
 func (t TransactionType) allowedTypes(main bool) string {
 	types := []AccountType{NonCurrentAsset, ContraAsset, Inventory, Bank, CurrentAsset, Receivable, NonCurrentLiability, Control, CurrentLiability, Payable, Equity, OperatingRevenue, OperatingExpense, NonOperatingRevenue, DirectExpense, OverheadExpense, OtherExpense, Reconciliation}
 	var allowed []string

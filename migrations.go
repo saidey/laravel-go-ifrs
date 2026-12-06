@@ -16,6 +16,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000003_add_recycling", Run: addRecycling},
 		{Name: "2026_12_06_000004_create_currencies_and_exchange_rates", Run: createCurrenciesAndExchangeRates},
 		{Name: "2026_12_06_000005_add_fx_posting_columns", Run: addFXPostingColumns},
+		{Name: "2026_12_06_000006_create_vats", Run: createVats},
 	}
 }
 
@@ -120,14 +121,12 @@ func createCategories(ctx context.Context) error {
 			return err
 		}
 	}
-	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, "ifrs_accounts")
+	hasFK, err := hasForeignKey(ctx, "ifrs_accounts", []string{"entity_id", "category_id"}, "ifrs_categories", []string{"entity_id", "id"})
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if slices.Equal(key.Columns, []string{"entity_id", "category_id"}) && key.ForeignTable == "ifrs_categories" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
-			return nil
-		}
+	if hasFK {
+		return nil
 	}
 	return schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) {
 		t.Foreign("entity_id", "category_id").References("ifrs_categories", "entity_id", "id")
@@ -287,6 +286,19 @@ func addFXPostingColumns(ctx context.Context) error {
 	return err
 }
 
+func hasForeignKey(ctx context.Context, table string, columns []string, foreignTable string, foreignColumns []string) (bool, error) {
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, table)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if slices.Equal(key.Columns, columns) && key.ForeignTable == foreignTable && slices.Equal(key.ForeignColumns, foreignColumns) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func ensureUnique(ctx context.Context, table string, columns ...string) error {
 	exists, err := schema.HasUnique(ctx, table, columns...)
 	if err != nil || exists {
@@ -302,7 +314,6 @@ func ensureIndex(ctx context.Context, table string, columns ...string) error {
 	}
 	return schema.Alter(ctx, table, func(t *schema.Blueprint) { t.Index(columns...) })
 }
-
 func ensureNullableForeignID(ctx context.Context, table, column string) error {
 	exists, err := schema.HasColumn(ctx, table, column)
 	if err != nil || exists {
@@ -312,16 +323,82 @@ func ensureNullableForeignID(ctx context.Context, table, column string) error {
 }
 
 func ensureCompositeFK(ctx context.Context, table string, columns []string, refTable string, refColumns []string) error {
-	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, table)
+	return ensureForeignKey(ctx, table, columns, refTable, refColumns)
+}
+
+func ensureForeignKey(ctx context.Context, table string, columns []string, foreignTable string, foreignColumns []string) error {
+	exists, err := hasForeignKey(ctx, table, columns, foreignTable, foreignColumns)
+	if err != nil || exists {
+		return err
+	}
+	return schema.Alter(ctx, table, func(t *schema.Blueprint) {
+		t.Foreign(columns...).References(foreignTable, foreignColumns...)
+	})
+}
+
+func createVats(ctx context.Context) error {
+	exists, err := schema.HasTable(ctx, "ifrs_vats")
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if slices.Equal(key.Columns, columns) && key.ForeignTable == refTable && slices.Equal(key.ForeignColumns, refColumns) {
-			return nil
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_vats", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("account_id").Nullable()
+			t.String("code").Length(50)
+			t.String("name").Length(200)
+			// Store scaled integers (ten-thousandths of a percent), matching decimal(13,4).
+			t.BigInteger("rate")
+			t.Unique("entity_id", "code")
+			t.Unique("entity_id", "id")
+			t.Index("entity_id", "account_id")
+			t.Foreign("entity_id", "account_id").References("ifrs_accounts", "entity_id", "id")
+		}); err != nil {
+			return err
 		}
 	}
-	return schema.Alter(ctx, table, func(t *schema.Blueprint) {
-		t.Foreign(columns...).References(refTable, refColumns...)
-	})
+	if err := ensureUnique(ctx, "ifrs_entries", "entity_id", "id"); err != nil {
+		return err
+	}
+	exists, err = schema.HasTable(ctx, "ifrs_applied_vats")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_applied_vats", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("entry_id")
+			t.ForeignID("vat_id")
+			t.BigInteger("amount")
+			t.Index("entity_id", "entry_id")
+			t.Index("entity_id", "vat_id")
+			t.Foreign("entity_id", "entry_id").References("ifrs_entries", "entity_id", "id")
+			t.Foreign("entity_id", "vat_id").References("ifrs_vats", "entity_id", "id")
+		}); err != nil {
+			return err
+		}
+	}
+	for _, col := range []string{"vat_id", "folio_account_id", "line_entry_id"} {
+		if err := ensureNullableForeignID(ctx, "ifrs_entries", col); err != nil {
+			return err
+		}
+		if err := ensureIndex(ctx, "ifrs_entries", "entity_id", col); err != nil {
+			return err
+		}
+	}
+	for _, fk := range []struct {
+		cols  []string
+		table string
+	}{
+		{[]string{"entity_id", "vat_id"}, "ifrs_vats"},
+		{[]string{"entity_id", "folio_account_id"}, "ifrs_accounts"},
+		{[]string{"entity_id", "line_entry_id"}, "ifrs_entries"},
+	} {
+		if err := ensureForeignKey(ctx, "ifrs_entries", fk.cols, fk.table, []string{"entity_id", "id"}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
