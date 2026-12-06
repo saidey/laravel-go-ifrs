@@ -333,13 +333,17 @@ func TestClosingEntityIsolation(t *testing.T) {
 func TestClosingMigrationRetry(t *testing.T) {
 	ctx := database(t, false)
 	// Re-running the closing migration function directly must be idempotent.
-	migrations := ifrs.Migrations()
-	last := migrations[len(migrations)-1]
-	if last.Name != "2026_12_06_000010_create_closing_rates_and_transactions" {
-		t.Fatalf("unexpected last migration name: %s", last.Name)
+	found := false
+	for _, migration := range ifrs.Migrations() {
+		if migration.Name == "2026_12_06_000010_create_closing_rates_and_transactions" {
+			found = true
+			if err := migration.Run(ctx); err != nil {
+				t.Fatalf("re-running %s failed: %v", migration.Name, err)
+			}
+		}
 	}
-	if err := last.Run(ctx); err != nil {
-		t.Fatalf("re-running %s failed: %v", last.Name, err)
+	if !found {
+		t.Fatal("closing migration not found")
 	}
 	if err := db.Table("ifrs_closing_rates").WhereEq("id", 0).FirstInto(ctx, &struct{}{}); err == nil {
 		t.Fatal("expected no rows")
