@@ -15,6 +15,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000002_create_categories", Run: createCategories},
 		{Name: "2026_12_06_000003_add_recycling", Run: addRecycling},
 		{Name: "2026_12_06_000004_create_currencies_and_exchange_rates", Run: createCurrenciesAndExchangeRates},
+		{Name: "2026_12_06_000005_add_fx_posting_columns", Run: addFXPostingColumns},
 	}
 }
 
@@ -237,16 +238,90 @@ func createCurrenciesAndExchangeRates(ctx context.Context) error {
 			return err
 		}
 	}
-	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, "ifrs_exchange_rates")
+	return ensureCompositeFK(ctx, "ifrs_exchange_rates", []string{"entity_id", "currency_id"}, "ifrs_currencies", []string{"entity_id", "id"})
+}
+
+func addFXPostingColumns(ctx context.Context) error {
+	if err := ensureUnique(ctx, "ifrs_exchange_rates", "entity_id", "id"); err != nil {
+		return err
+	}
+	if err := ensureNullableForeignID(ctx, "ifrs_accounts", "currency_id"); err != nil {
+		return err
+	}
+	if err := ensureIndex(ctx, "ifrs_accounts", "entity_id", "currency_id"); err != nil {
+		return err
+	}
+	if err := ensureCompositeFK(ctx, "ifrs_accounts", []string{"entity_id", "currency_id"}, "ifrs_currencies", []string{"entity_id", "id"}); err != nil {
+		return err
+	}
+	if err := ensureNullableForeignID(ctx, "ifrs_journals", "currency_id"); err != nil {
+		return err
+	}
+	if err := ensureNullableForeignID(ctx, "ifrs_journals", "exchange_rate_id"); err != nil {
+		return err
+	}
+	if err := ensureIndex(ctx, "ifrs_journals", "entity_id", "currency_id"); err != nil {
+		return err
+	}
+	if err := ensureIndex(ctx, "ifrs_journals", "entity_id", "exchange_rate_id"); err != nil {
+		return err
+	}
+	if err := ensureCompositeFK(ctx, "ifrs_journals", []string{"entity_id", "currency_id"}, "ifrs_currencies", []string{"entity_id", "id"}); err != nil {
+		return err
+	}
+	if err := ensureCompositeFK(ctx, "ifrs_journals", []string{"entity_id", "exchange_rate_id"}, "ifrs_exchange_rates", []string{"entity_id", "id"}); err != nil {
+		return err
+	}
+	for _, col := range []string{"foreign_debit", "foreign_credit"} {
+		exists, err := schema.HasColumn(ctx, "ifrs_entries", col)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := schema.Alter(ctx, "ifrs_entries", func(t *schema.Blueprint) { t.BigInteger(col).Nullable() }); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := db.Exec(ctx, "UPDATE ifrs_entries SET foreign_debit = debit, foreign_credit = credit WHERE foreign_debit IS NULL OR foreign_credit IS NULL")
+	return err
+}
+
+func ensureUnique(ctx context.Context, table string, columns ...string) error {
+	exists, err := schema.HasUnique(ctx, table, columns...)
+	if err != nil || exists {
+		return err
+	}
+	return schema.Alter(ctx, table, func(t *schema.Blueprint) { t.Unique(columns...) })
+}
+
+func ensureIndex(ctx context.Context, table string, columns ...string) error {
+	exists, err := schema.HasIndex(ctx, table, columns...)
+	if err != nil || exists {
+		return err
+	}
+	return schema.Alter(ctx, table, func(t *schema.Blueprint) { t.Index(columns...) })
+}
+
+func ensureNullableForeignID(ctx context.Context, table, column string) error {
+	exists, err := schema.HasColumn(ctx, table, column)
+	if err != nil || exists {
+		return err
+	}
+	return schema.Alter(ctx, table, func(t *schema.Blueprint) { t.ForeignID(column).Nullable() })
+}
+
+func ensureCompositeFK(ctx context.Context, table string, columns []string, refTable string, refColumns []string) error {
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, table)
 	if err != nil {
 		return err
 	}
 	for _, key := range keys {
-		if slices.Equal(key.Columns, []string{"entity_id", "currency_id"}) && key.ForeignTable == "ifrs_currencies" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
+		if slices.Equal(key.Columns, columns) && key.ForeignTable == refTable && slices.Equal(key.ForeignColumns, refColumns) {
 			return nil
 		}
 	}
-	return schema.Alter(ctx, "ifrs_exchange_rates", func(t *schema.Blueprint) {
-		t.Foreign("entity_id", "currency_id").References("ifrs_currencies", "entity_id", "id")
+	return schema.Alter(ctx, table, func(t *schema.Blueprint) {
+		t.Foreign(columns...).References(refTable, refColumns...)
 	})
 }

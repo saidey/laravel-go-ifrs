@@ -201,7 +201,7 @@ func (l *Ledger) ClosePeriod(ctx context.Context, periodID int64) error {
 }
 
 func validateJournal(j Journal) error {
-	if !textValid(j.Reference, 100) || !dateValid(j.Date) || !utf8.ValidString(j.Narration) || len(j.Lines) < 2 {
+	if !textValid(j.Reference, 100) || !dateValid(j.Date) || !utf8.ValidString(j.Narration) || len(j.Lines) < 2 || j.CurrencyID < 0 || j.ExchangeRateID < 0 {
 		return ErrInvalid
 	}
 	var debit, credit Amount
@@ -235,7 +235,8 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 	}
 	var journalID int64
 	err := db.Transaction(ctx, func(tx context.Context) error {
-		if _, err := l.lock(tx); err != nil {
+		entity, err := l.lock(tx)
+		if err != nil {
 			return err
 		}
 		duplicate, err := l.scope("ifrs_journals").WhereEq("reference", journal.Reference).Exists(tx)
@@ -276,11 +277,14 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 				return ErrDuplicateMainAccount
 			}
 		}
-		seen := make(map[int64]AccountType)
+		fx, err := l.resolveJournalFX(tx, entity, journal)
+		if err != nil {
+			return err
+		}
+		seen := make(map[int64]Account)
 		for i, line := range journal.Lines {
-			kind, ok := seen[line.AccountID]
+			account, ok := seen[line.AccountID]
 			if !ok {
-				var account Account
 				err := l.scope("ifrs_accounts").WhereEq("id", line.AccountID).FirstInto(tx, &account)
 				if errors.Is(err, sql.ErrNoRows) {
 					return fmt.Errorf("%w: account %d", ErrNotFound, line.AccountID)
@@ -288,21 +292,37 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 				if err != nil {
 					return err
 				}
-				kind = account.Type
-				seen[line.AccountID] = kind
+				seen[line.AccountID] = account
+			}
+			if !fx.isReportingCurrency && account.Type.singleCurrency() {
+				if account.CurrencyID == nil || *account.CurrencyID != *fx.currencyID {
+					return fmt.Errorf("%w: account %d", ErrInvalidCurrency, line.AccountID)
+				}
 			}
 			if journal.Type != "" {
 				if line.AccountID == journal.MainAccountID {
-					if !journal.Type.allowsMain(kind) {
+					if !journal.Type.allowsMain(account.Type) {
 						return fmt.Errorf("%w: line %d, allowed types: %s", ErrMainAccount, i+1, journal.Type.allowedTypes(true))
 					}
-				} else if !journal.Type.allowsLine(kind) {
+				} else if !journal.Type.allowsLine(account.Type) {
 					return fmt.Errorf("%w: line %d, allowed types: %s", ErrLineAccount, i+1, journal.Type.allowedTypes(false))
 				}
 			}
 		}
+		repDebits, repCredits, err := convertLines(journal.Lines, fx.rate)
+		if err != nil {
+			return err
+		}
+		var currencyValue, rateValue any
+		if fx.currencyID != nil {
+			currencyValue = *fx.currencyID
+		}
+		if fx.exchangeRateID != nil {
+			rateValue = *fx.exchangeRateID
+		}
 		journalID, err = db.Table("ifrs_journals").InsertGetID(tx, db.Values{
-			"entity_id": l.entityID, "period_id": period.ID, "reference": journal.Reference,
+			"entity_id": l.entityID, "period_id": period.ID, "currency_id": currencyValue,
+			"exchange_rate_id": rateValue, "reference": journal.Reference,
 			"date": journal.Date, "narration": journal.Narration,
 		})
 		if err != nil {
@@ -310,8 +330,15 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		}
 		entries := make([]db.Values, len(journal.Lines))
 		for i, line := range journal.Lines {
-			entries[i] = db.Values{"entity_id": l.entityID, "journal_id": journalID,
-				"account_id": line.AccountID, "debit": int64(line.Debit), "credit": int64(line.Credit)}
+			entries[i] = db.Values{
+				"entity_id":      l.entityID,
+				"journal_id":     journalID,
+				"account_id":     line.AccountID,
+				"debit":          int64(repDebits[i]),
+				"credit":         int64(repCredits[i]),
+				"foreign_debit":  int64(line.Debit),
+				"foreign_credit": int64(line.Credit),
+			}
 		}
 		return db.Table("ifrs_entries").Insert(tx, entries...)
 	})

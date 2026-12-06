@@ -191,10 +191,11 @@ func TestCategoriesRollbackRoundTrip(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"PRAGMA foreign_keys = OFF",
-		"CREATE TABLE accounts_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER NOT NULL REFERENCES ifrs_entities(id), code VARCHAR(50) NOT NULL, name VARCHAR(200) NOT NULL, type VARCHAR(32) NOT NULL, UNIQUE(entity_id, code), UNIQUE(entity_id, id))",
-		"INSERT INTO accounts_backup (id, entity_id, code, name, type) SELECT id, entity_id, code, name, type FROM ifrs_accounts",
+		"CREATE TABLE accounts_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER NOT NULL REFERENCES ifrs_entities(id), code VARCHAR(50) NOT NULL, name VARCHAR(200) NOT NULL, type VARCHAR(32) NOT NULL, currency_id INTEGER, UNIQUE(entity_id, code), UNIQUE(entity_id, id), FOREIGN KEY(entity_id, currency_id) REFERENCES ifrs_currencies(entity_id, id))",
+		"INSERT INTO accounts_backup (id, entity_id, code, name, type, currency_id) SELECT id, entity_id, code, name, type, currency_id FROM ifrs_accounts",
 		"DROP TABLE ifrs_accounts",
 		"ALTER TABLE accounts_backup RENAME TO ifrs_accounts",
+		"CREATE INDEX ifrs_accounts_entity_id_currency_id_index ON ifrs_accounts (entity_id, currency_id)",
 		"DROP TABLE ifrs_categories",
 		"DELETE FROM migrations WHERE migration IN ('2026_12_06_000002_create_categories', '2026_12_06_000003_add_recycling')",
 		"PRAGMA foreign_keys = ON",

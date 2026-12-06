@@ -86,12 +86,18 @@ To assign a category, call `CreateCategory` and `AssignCategory` on the entity l
 
 Use `CreateCurrency` to register entity-scoped currencies (unique three-letter code per entity) and `CreateExchangeRate` to record non-overlapping effective date ranges (`valid_from` through optional `valid_to`, inclusive `YYYY-MM-DD` dates). `ExchangeRateForDate` returns `1.00000000` for the entity's reporting currency and otherwise selects the rate with the latest `valid_from <= date` within `valid_to`, returning `ErrExchangeRateMissing` if no rate covers that date.
 
+`Journal.CurrencyID` and `Journal.ExchangeRateID` are optional. When omitted, `Post` uses the entity's reporting currency at rate `1.00000000`. When `CurrencyID` is provided without `ExchangeRateID`, `Post` resolves the effective rate for `Journal.Date`. When `ExchangeRateID` is provided, `Post` validates that it belongs to the same entity, matches `CurrencyID` (or infers `CurrencyID` when zero), and covers `Journal.Date`.
+
+Each posted entry stores both its foreign-currency amounts (`foreign_debit`, `foreign_credit`) and its reporting-currency amounts (`debit`, `credit`). Foreign amounts are converted to four decimal places using `Amount.MulRate` (exact multiplication rounded half-up away from zero, matching Eloquent IFRS's `DECIMAL(13,4)` rounding); any multi-line rounding residual is absorbed by the largest line on the deficit side so the reporting-currency ledger stays balanced. `TrialBalance` reports net balances in the entity's reporting currency.
+
+Single-currency account types (`Bank`) require their account currency (set with `SetAccountCurrency`, defaulting to the reporting currency) to match the transaction currency unless the transaction is in the reporting currency; mismatches return `ErrInvalidCurrency`.
+
 ## Implemented
 
 - Laravel package registration and migrations.
 - [Eloquent IFRS-compatible schema description and DDL generator](docs/compat-schema.md); runtime compatibility is planned.
 - Independent entities, one reporting currency per entity, and all 18 upstream account type names.
-- Entity-scoped currencies and non-overlapping effective-dated exchange rates with exact eight-place decimal storage and date lookup.
+- Entity-scoped currencies and non-overlapping effective-dated exchange rates with exact eight-place decimal storage, date lookup, and foreign-currency journal posting with dual-amount ledger entries and single-currency account enforcement.
 - Explicit account codes, unique within each entity, and entity-scoped typed categories.
 - Optional transaction-specific account checks and default statement section classification.
 - Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
@@ -117,7 +123,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
 | Assignments, partial settlement and aging | Planned |
-| Exchange rate precision and effective-dated rates | Initial implementation; journal FX translation planned |
+| Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
 | Opening balances, adjusting periods and year-end closing | Planned |
 | Balance sheet, income statement, cash flow, account statements/schedules | Planned |
@@ -143,7 +149,7 @@ For optional PostgreSQL or MySQL tests, set `IFRS_TEST_DATABASE_URL` to a **dedi
 
 ## Upgrading
 
-The account category release changes the exported `Account` and `Journal` structs and is a breaking change. Update callers to use keyed struct literals (for example, `Account{Code: "1000"}` and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
+The account category and FX posting releases add fields to the exported `Account` and `Journal` structs (`Account.CategoryID`, `Account.CurrencyID`, `Journal.Type`, `Journal.MainAccountID`, `Journal.CurrencyID`, `Journal.ExchangeRateID`). Update callers to use keyed struct literals (for example, `Account{Code: "1000"}` and `Journal{Reference: "sale"}`) before upgrading. This avoids dependence on field order and makes future additions easier to accommodate.
 
 ### Rolling back account categories
 

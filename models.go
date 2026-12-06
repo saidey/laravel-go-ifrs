@@ -16,6 +16,7 @@ var (
 	ErrDuplicateCurrency    = errors.New("ifrs: currency code already exists for entity")
 	ErrExchangeRateOverlap  = errors.New("ifrs: exchange rates overlap")
 	ErrExchangeRateMissing  = errors.New("ifrs: no exchange rate covers this date")
+	ErrInvalidCurrency      = errors.New("ifrs: currency does not match single-currency account")
 	ErrCategoryType         = errors.New("ifrs: category type does not match account type")
 	ErrMissingMainAccount   = errors.New("ifrs: main account missing from lines")
 	ErrDuplicateMainAccount = errors.New("ifrs: main account appears more than once")
@@ -89,6 +90,10 @@ type ExchangeRate struct {
 	Rate       Rate    `json:"rate"`
 }
 
+func (t AccountType) singleCurrency() bool {
+	return t == Bank
+}
+
 type Category struct {
 	DeletedAt *time.Time  `json:"deleted_at"`
 	ID        int64       `json:"id"`
@@ -105,6 +110,7 @@ type Account struct {
 	Name       string      `json:"name"`
 	Type       AccountType `json:"type"`
 	CategoryID *int64      `json:"category_id"`
+	CurrencyID *int64      `json:"currency_id"`
 }
 
 // Period covers Start through the day before End. Dates use YYYY-MM-DD.
@@ -124,15 +130,18 @@ type Line struct {
 	Credit    Amount `json:"credit"`
 }
 
-// Journal is a posting request in the entity's reporting currency.
-// Reference must be unique within the entity; it protects against duplicate posts.
+// Journal is a posting request. CurrencyID defaults to the entity's reporting
+// currency; ExchangeRateID optionally pins an effective exchange rate for that
+// currency and date. Reference must be unique within the entity.
 type Journal struct {
-	Type          TransactionType `json:"type,omitempty"`
-	MainAccountID int64           `json:"main_account_id,omitempty"`
-	Reference     string          `json:"reference"`
-	Date          string          `json:"date"`
-	Narration     string          `json:"narration"`
-	Lines         []Line          `json:"lines"`
+	Type           TransactionType `json:"type,omitempty"`
+	MainAccountID  int64           `json:"main_account_id,omitempty"`
+	CurrencyID     int64           `json:"currency_id,omitempty"`
+	ExchangeRateID int64           `json:"exchange_rate_id,omitempty"`
+	Reference      string          `json:"reference"`
+	Date           string          `json:"date"`
+	Narration      string          `json:"narration"`
+	Lines          []Line          `json:"lines"`
 }
 
 type TrialBalanceRow struct {
