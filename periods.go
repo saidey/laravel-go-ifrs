@@ -15,7 +15,7 @@ func yearStartValid(month int) bool {
 }
 
 func calendarYearValid(year int) bool {
-	return year >= 1000 && year <= 9999
+	return year >= 1000 && year <= 9998
 }
 
 // FiscalYear returns the reporting calendar year containing date for an entity

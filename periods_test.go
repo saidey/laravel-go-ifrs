@@ -383,3 +383,22 @@ func TestPeriodMigrationRetryAndBackfill(t *testing.T) {
 		t.Fatalf("backfilled closed period = %+v, %v", gotClosed, err)
 	}
 }
+
+func TestPeriodCalendarYearUpperBound(t *testing.T) {
+	ctx := database(t, false)
+	e, err := ifrs.CreateEntity(ctx, "MaxYear Co", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ifrs.ForEntity(e.ID)
+	if _, err := l.OpenFiscalYear(ctx, 9999); !errors.Is(err, ifrs.ErrInvalid) {
+		t.Fatalf("OpenFiscalYear(9999) err = %v, want ErrInvalid", err)
+	}
+	p, err := l.OpenFiscalYear(ctx, 9998)
+	if err != nil {
+		t.Fatalf("OpenFiscalYear(9998) err = %v", err)
+	}
+	if p.End != "9999-01-01" || len(p.End) != 10 {
+		t.Fatalf("OpenFiscalYear(9998).End = %q (len %d), want 9999-01-01 (len 10)", p.End, len(p.End))
+	}
+}
