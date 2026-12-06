@@ -97,7 +97,7 @@ Periods follow the `OPEN` → `ADJUSTING` → `CLOSED` lifecycle via `AdjustPeri
 
 ## Assignments and clearing
 
-Posted typed transactions can be cleared in the entity's reporting currency using `ledger.Assign`, `ledger.ClearedAmount`, and `ledger.Outstanding`. Partial and full settlement are supported for `ClientInvoice` (cleared by `ClientReceipt`/`CreditNote`/`JournalEntry`) and `SupplierBill` (cleared by `SupplierPayment`/`DebitNote`/`JournalEntry`). `cleared_type` is currently limited to `ClearedTransaction` (`"transaction"`). Realized forex differences are not yet supported and will be added in a later release.
+Posted typed transactions can be cleared in the entity's reporting currency or a shared foreign currency using `ledger.Assign`, `ledger.ClearedAmount`, and `ledger.Outstanding` (amounts are in the transaction's currency). Partial and full settlement are supported for `ClientInvoice` (cleared by `ClientReceipt`/`CreditNote`/`JournalEntry`) and `SupplierBill` (cleared by `SupplierPayment`/`DebitNote`/`JournalEntry`). `cleared_type` is currently limited to `ClearedTransaction` (`"transaction"`). When clearing and cleared transactions have different exchange rates, `ForexAccountID` is required and `Assign` posts the realized forex gain or loss journal in the reporting currency on `AssignmentRequest.Date`.
 
 ## Exchange rates
 

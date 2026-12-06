@@ -42,10 +42,11 @@ var (
 	ErrSelfClearance              = errors.New("ifrs: transaction cannot clear itself")
 	ErrUnpostedAssignment         = errors.New("ifrs: transaction must be posted before assignment")
 	ErrInvalidClearanceAccount    = errors.New("ifrs: clearance transactions must share main account")
-	ErrInvalidClearanceCurrency   = errors.New("ifrs: clearance currency must match entity reporting currency")
+	ErrInvalidClearanceCurrency   = errors.New("ifrs: clearance transactions must share currency")
 	ErrInvalidClearanceEntry      = errors.New("ifrs: clearance transactions must have opposite main account entries")
 	ErrInsufficientBalance        = errors.New("ifrs: insufficient transaction balance for assignment")
 	ErrOverClearance              = errors.New("ifrs: assignment exceeds uncleared amount")
+	ErrMissingForexAccount        = errors.New("ifrs: forex account is required when exchange rates differ")
 	ErrMixedAssignment            = errors.New("ifrs: transaction cannot be both assigned and cleared")
 	ErrInvalidTransaction         = errors.New("ifrs: compound transactions cannot be assigned or cleared")
 )
@@ -359,22 +360,25 @@ const ClearedTransaction = "transaction"
 
 // Assignment records a settlement allocation from TransactionID to ClearedID.
 type Assignment struct {
-	ID            int64  `json:"id"`
-	EntityID      int64  `json:"entity_id"`
-	TransactionID int64  `json:"transaction_id"`
-	ClearedID     int64  `json:"cleared_id"`
-	ClearedType   string `json:"cleared_type"`
-	Date          string `json:"date"`
-	Amount        Amount `json:"amount"`
+	ID             int64  `json:"id"`
+	EntityID       int64  `json:"entity_id"`
+	TransactionID  int64  `json:"transaction_id"`
+	ClearedID      int64  `json:"cleared_id"`
+	ClearedType    string `json:"cleared_type"`
+	Date           string `json:"date"`
+	Amount         Amount `json:"amount"`
+	ForexAccountID *int64 `json:"forex_account_id,omitempty"`
 }
 
-// AssignmentRequest specifies a settlement allocation in the entity's reporting currency.
-// ClearedType defaults to ClearedTransaction and Currency defaults to the entity currency.
+// AssignmentRequest specifies a settlement allocation in the transaction's currency.
+// ClearedType defaults to ClearedTransaction and Currency defaults to the cleared/clearing currency.
+// ForexAccountID is required when the clearing and cleared transactions have different exchange rates.
 type AssignmentRequest struct {
-	TransactionID int64  `json:"transaction_id"`
-	ClearedID     int64  `json:"cleared_id"`
-	ClearedType   string `json:"cleared_type,omitempty"`
-	Date          string `json:"date"`
-	Amount        Amount `json:"amount"`
-	Currency      string `json:"currency,omitempty"`
+	TransactionID  int64  `json:"transaction_id"`
+	ClearedID      int64  `json:"cleared_id"`
+	ClearedType    string `json:"cleared_type,omitempty"`
+	Date           string `json:"date"`
+	Amount         Amount `json:"amount"`
+	Currency       string `json:"currency,omitempty"`
+	ForexAccountID int64  `json:"forex_account_id,omitempty"`
 }
