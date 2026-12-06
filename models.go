@@ -19,6 +19,9 @@ var (
 	ErrMainAccount          = errors.New("ifrs: invalid main account type")
 	ErrLineAccount          = errors.New("ifrs: invalid line account type")
 	ErrIntegrity            = errors.New("ifrs: ledger integrity violation")
+	ErrHangingTransactions  = errors.New("ifrs: account has existing transactions or balances")
+	ErrPostedTransaction    = errors.New("ifrs: cannot delete a posted transaction")
+	ErrDestroyed            = errors.New("ifrs: destroyed record cannot be restored")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.

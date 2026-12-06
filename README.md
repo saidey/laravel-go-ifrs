@@ -91,6 +91,7 @@ To assign a category, call `CreateCategory` and `AssignCategory` on the entity l
 - Independent entities, one reporting currency per entity, and all 18 upstream account type names.
 - Explicit account codes, unique within each entity, and entity-scoped typed categories.
 - Optional transaction-specific account checks and default statement section classification.
+- Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
 - Non-overlapping reporting periods and a posting lock when a period closes.
 - Balanced general journals with multiple debit and credit lines.
 - Atomic journal and entry persistence through Laravel's database transaction context.
@@ -108,6 +109,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | --- | --- |
 | General journal and trial balance | Initial implementation |
 | Categories and statement section classification | Initial implementation |
+| Recycling (soft delete, restore, destroy) | Initial implementation |
 | Configurable account codes, richer account queries | Planned |
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
