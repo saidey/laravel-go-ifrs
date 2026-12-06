@@ -13,6 +13,9 @@ var (
 	ErrPeriodMissing        = errors.New("ifrs: no reporting period covers this date")
 	ErrPeriodOverlap        = errors.New("ifrs: reporting periods overlap")
 	ErrDuplicateReference   = errors.New("ifrs: journal reference already posted")
+	ErrDuplicateCurrency    = errors.New("ifrs: currency code already exists for entity")
+	ErrExchangeRateOverlap  = errors.New("ifrs: exchange rates overlap")
+	ErrExchangeRateMissing  = errors.New("ifrs: no exchange rate covers this date")
 	ErrCategoryType         = errors.New("ifrs: category type does not match account type")
 	ErrMissingMainAccount   = errors.New("ifrs: main account missing from lines")
 	ErrDuplicateMainAccount = errors.New("ifrs: main account appears more than once")
@@ -65,6 +68,25 @@ type Entity struct {
 	ID        int64      `json:"id"`
 	Name      string     `json:"name"`
 	Currency  string     `json:"currency"`
+}
+
+// Currency is an entity-scoped currency definition.
+type Currency struct {
+	ID       int64  `json:"id"`
+	EntityID int64  `json:"entity_id"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+}
+
+// ExchangeRate is an effective-dated conversion rate from a currency to the entity's reporting currency.
+// ValidFrom and ValidTo (inclusive when set) use YYYY-MM-DD calendar dates.
+type ExchangeRate struct {
+	ID         int64   `json:"id"`
+	EntityID   int64   `json:"entity_id"`
+	CurrencyID int64   `json:"currency_id"`
+	ValidFrom  string  `json:"valid_from"`
+	ValidTo    *string `json:"valid_to"`
+	Rate       Rate    `json:"rate"`
 }
 
 type Category struct {

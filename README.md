@@ -44,7 +44,7 @@ Run the application's migrations:
 laravel migrate
 ```
 
-The package registers six `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
+The package registers eight `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
 
 ## Post a journal
 
@@ -84,11 +84,14 @@ To assign a category, call `CreateCategory` and `AssignCategory` on the entity l
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
 
+Use `CreateCurrency` to register entity-scoped currencies (unique three-letter code per entity) and `CreateExchangeRate` to record non-overlapping effective date ranges (`valid_from` through optional `valid_to`, inclusive `YYYY-MM-DD` dates). `ExchangeRateForDate` returns `1.00000000` for the entity's reporting currency and otherwise selects the rate with the latest `valid_from <= date` within `valid_to`, returning `ErrExchangeRateMissing` if no rate covers that date.
+
 ## Implemented
 
 - Laravel package registration and migrations.
 - [Eloquent IFRS-compatible schema description and DDL generator](docs/compat-schema.md); runtime compatibility is planned.
 - Independent entities, one reporting currency per entity, and all 18 upstream account type names.
+- Entity-scoped currencies and non-overlapping effective-dated exchange rates with exact eight-place decimal storage and date lookup.
 - Explicit account codes, unique within each entity, and entity-scoped typed categories.
 - Optional transaction-specific account checks and default statement section classification.
 - Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
@@ -114,7 +117,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
 | Assignments, partial settlement and aging | Planned |
-| Exchange rate precision | Started; conversion arithmetic only |
+| Exchange rate precision and effective-dated rates | Initial implementation; journal FX translation planned |
 | Realized FX and closing translations | Planned |
 | Opening balances, adjusting periods and year-end closing | Planned |
 | Balance sheet, income statement, cash flow, account statements/schedules | Planned |

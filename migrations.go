@@ -10,7 +10,12 @@ import (
 // Migrations returns fresh migration definitions for Laravel's migrator.
 // Registration is automatic when New() is in laravel.Options.Packages.
 func Migrations() []db.Migration {
-	return []db.Migration{{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables}, {Name: "2026_12_06_000002_create_categories", Run: createCategories}, {Name: "2026_12_06_000003_add_recycling", Run: addRecycling}}
+	return []db.Migration{
+		{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables},
+		{Name: "2026_12_06_000002_create_categories", Run: createCategories},
+		{Name: "2026_12_06_000003_add_recycling", Run: addRecycling},
+		{Name: "2026_12_06_000004_create_currencies_and_exchange_rates", Run: createCurrenciesAndExchangeRates},
+	}
 }
 
 func createTables(ctx context.Context) error {
@@ -170,4 +175,78 @@ func addRecycling(ctx context.Context) error {
 		})
 	}
 	return nil
+}
+
+func createCurrenciesAndExchangeRates(ctx context.Context) error {
+	exists, err := schema.HasTable(ctx, "ifrs_currencies")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_currencies", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.String("code").Length(3)
+			t.String("name").Length(200)
+		}); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasUnique(ctx, "ifrs_currencies", "entity_id", "code")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_currencies", func(t *schema.Blueprint) { t.Unique("entity_id", "code") }); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasUnique(ctx, "ifrs_currencies", "entity_id", "id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_currencies", func(t *schema.Blueprint) { t.Unique("entity_id", "id") }); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasTable(ctx, "ifrs_exchange_rates")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_exchange_rates", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("currency_id")
+			t.String("valid_from").Length(10)
+			t.String("valid_to").Length(10).Nullable()
+			// Store scaled integers (hundred-millionths), so SQLite never coerces rates to floating point.
+			t.BigInteger("rate")
+			t.Check("ifrs_exchange_rates_positive", "rate > 0")
+		}); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasIndex(ctx, "ifrs_exchange_rates", "entity_id", "currency_id", "valid_from")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_exchange_rates", func(t *schema.Blueprint) { t.Index("entity_id", "currency_id", "valid_from") }); err != nil {
+			return err
+		}
+	}
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, "ifrs_exchange_rates")
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if slices.Equal(key.Columns, []string{"entity_id", "currency_id"}) && key.ForeignTable == "ifrs_currencies" && slices.Equal(key.ForeignColumns, []string{"entity_id", "id"}) {
+			return nil
+		}
+	}
+	return schema.Alter(ctx, "ifrs_exchange_rates", func(t *schema.Blueprint) {
+		t.Foreign("entity_id", "currency_id").References("ifrs_currencies", "entity_id", "id")
+	})
 }
