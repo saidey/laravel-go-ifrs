@@ -44,7 +44,7 @@ Run the application's migrations:
 laravel migrate
 ```
 
-The package registers nine `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
+The package registers ten `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
 
 ## Post a journal
 
@@ -95,6 +95,10 @@ Periods follow the `OPEN` → `ADJUSTING` → `CLOSED` lifecycle via `AdjustPeri
 - `CLOSED` refuses all postings with `ErrPeriodClosed`.
 - Invalid status transitions (such as `CLOSED` → `ADJUSTING`) return `ErrInvalidPeriodStatus`.
 
+## Assignments and clearing
+
+Posted typed transactions can be cleared in the entity's reporting currency using `ledger.Assign`, `ledger.ClearedAmount`, and `ledger.Outstanding`. Partial and full settlement are supported for `ClientInvoice` (cleared by `ClientReceipt`/`CreditNote`/`JournalEntry`) and `SupplierBill` (cleared by `SupplierPayment`/`DebitNote`/`JournalEntry`). `cleared_type` is currently limited to `ClearedTransaction` (`"transaction"`). Realized forex differences are not yet supported and will be added in a later release.
+
 ## Exchange rates
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
@@ -117,6 +121,7 @@ Single-currency account types (`Bank`) require their account currency (set with 
 - Optional transaction-specific account checks and default statement section classification.
 - Soft delete, restore, and destroy recycling with delete guards and `ifrs_recycled_objects` audit rows.
 - Entity-scoped VAT rates (`ifrs_vats`), applied VAT records (`ifrs_applied_vats`), exclusive/inclusive/compound line VAT calculation, and VAT ledger rows.
+- Assignments, partial/full settlement, `ClearedAmount`, and `Outstanding` in the reporting currency.
 - Non-overlapping reporting periods, fiscal-year identity (`calendar_year`, `period_count`, entity `year_start`), `OPEN`/`ADJUSTING`/`CLOSED` lifecycle with reopen, and posting guards (`ErrPeriodAdjusting`, `ErrPeriodClosed`).
 - Balanced general journals with multiple debit and credit lines.
 - Atomic journal and entry persistence through Laravel's database transaction context.
@@ -138,7 +143,7 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Configurable account codes, richer account queries | Planned |
 | Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Initial implementation (VAT model, applied VATs, calculation, ledger rows) |
-| Assignments, partial settlement and aging | Planned |
+| Assignments, partial settlement and aging | Initial implementation (reporting currency only; realized FX and aging planned) |
 | Exchange rate precision, effective-dated rates, and FX posting | Initial implementation; revaluation and closing translation planned |
 | Realized FX and closing translations | Planned |
 | Opening balances and account balance queries | Initial implementation (reporting currency; foreign balances come with FX) |

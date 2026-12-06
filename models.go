@@ -37,6 +37,17 @@ var (
 	ErrMissingVATAccount          = errors.New("ifrs: positive VAT rate requires a control account")
 	ErrVATAccountType             = errors.New("ifrs: VAT account must be of type CONTROL")
 	ErrVATNotAllowed              = errors.New("ifrs: transaction type does not allow VAT")
+	ErrUnassignableTransaction    = errors.New("ifrs: transaction type cannot be assigned")
+	ErrUnclearableTransaction     = errors.New("ifrs: transaction type cannot be cleared")
+	ErrSelfClearance              = errors.New("ifrs: transaction cannot clear itself")
+	ErrUnpostedAssignment         = errors.New("ifrs: transaction must be posted before assignment")
+	ErrInvalidClearanceAccount    = errors.New("ifrs: clearance transactions must share main account")
+	ErrInvalidClearanceCurrency   = errors.New("ifrs: clearance currency must match entity reporting currency")
+	ErrInvalidClearanceEntry      = errors.New("ifrs: clearance transactions must have opposite main account entries")
+	ErrInsufficientBalance        = errors.New("ifrs: insufficient transaction balance for assignment")
+	ErrOverClearance              = errors.New("ifrs: assignment exceeds uncleared amount")
+	ErrMixedAssignment            = errors.New("ifrs: transaction cannot be both assigned and cleared")
+	ErrInvalidTransaction         = errors.New("ifrs: compound transactions cannot be assigned or cleared")
 )
 
 // AccountType uses the account type names of Eloquent IFRS.
@@ -255,4 +266,29 @@ type RecycledObject struct {
 	CreatedAt      *time.Time `json:"created_at"`
 	UpdatedAt      *time.Time `json:"updated_at"`
 	DeletedAt      *time.Time `json:"deleted_at"`
+}
+
+// ClearedTransaction identifies a posted journal in ifrs_assignments.cleared_type.
+const ClearedTransaction = "transaction"
+
+// Assignment records a settlement allocation from TransactionID to ClearedID.
+type Assignment struct {
+	ID            int64  `json:"id"`
+	EntityID      int64  `json:"entity_id"`
+	TransactionID int64  `json:"transaction_id"`
+	ClearedID     int64  `json:"cleared_id"`
+	ClearedType   string `json:"cleared_type"`
+	Date          string `json:"date"`
+	Amount        Amount `json:"amount"`
+}
+
+// AssignmentRequest specifies a settlement allocation in the entity's reporting currency.
+// ClearedType defaults to ClearedTransaction and Currency defaults to the entity currency.
+type AssignmentRequest struct {
+	TransactionID int64  `json:"transaction_id"`
+	ClearedID     int64  `json:"cleared_id"`
+	ClearedType   string `json:"cleared_type,omitempty"`
+	Date          string `json:"date"`
+	Amount        Amount `json:"amount"`
+	Currency      string `json:"currency,omitempty"`
 }

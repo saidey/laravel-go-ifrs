@@ -19,6 +19,7 @@ func Migrations() []db.Migration {
 		{Name: "2026_12_06_000006_create_vats", Run: createVats},
 		{Name: "2026_12_06_000003_create_balances", Run: createBalances},
 		{Name: "2026_12_06_000008_reporting_period_lifecycle", Run: updateReportingPeriods},
+		{Name: "2026_12_06_000009_create_assignments", Run: createAssignments},
 	}
 }
 
@@ -544,6 +545,102 @@ func updateReportingPeriods(ctx context.Context) error {
 		return schema.Alter(ctx, "ifrs_periods", func(t *schema.Blueprint) {
 			t.Unique("entity_id", "calendar_year")
 		})
+	}
+	return nil
+}
+
+func hasForeignKey(ctx context.Context, table string, cols []string, refTable string, refCols []string) (bool, error) {
+	keys, err := db.From(ctx).Schema().ForeignKeys(ctx, table)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if slices.Equal(key.Columns, cols) && key.ForeignTable == refTable && slices.Equal(key.ForeignColumns, refCols) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func createAssignments(ctx context.Context) error {
+	for _, col := range []struct {
+		name string
+		add  func(*schema.Blueprint)
+	}{
+		{"type", func(t *schema.Blueprint) { t.String("type").Length(16).Nullable() }},
+		{"main_account_id", func(t *schema.Blueprint) { t.ForeignID("main_account_id").Nullable() }},
+	} {
+		exists, err := schema.HasColumn(ctx, "ifrs_journals", col.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := schema.Alter(ctx, "ifrs_journals", col.add); err != nil {
+				return err
+			}
+		}
+	}
+	exists, err := schema.HasIndex(ctx, "ifrs_journals", "entity_id", "main_account_id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Alter(ctx, "ifrs_journals", func(t *schema.Blueprint) { t.Index("entity_id", "main_account_id") }); err != nil {
+			return err
+		}
+	}
+	hasJournalMainFK, err := hasForeignKey(ctx, "ifrs_journals", []string{"entity_id", "main_account_id"}, "ifrs_accounts", []string{"entity_id", "id"})
+	if err != nil {
+		return err
+	}
+	if !hasJournalMainFK {
+		if err := schema.Alter(ctx, "ifrs_journals", func(t *schema.Blueprint) {
+			t.Foreign("entity_id", "main_account_id").References("ifrs_accounts", "entity_id", "id")
+		}); err != nil {
+			return err
+		}
+	}
+
+	exists, err = schema.HasTable(ctx, "ifrs_assignments")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_assignments", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("transaction_id")
+			t.ForeignID("cleared_id")
+			t.String("cleared_type").Length(32)
+			t.String("date").Length(10)
+			t.Decimal("amount", 19, 4)
+			t.Check("ifrs_assignments_amount", "amount > 0")
+			t.Check("ifrs_assignments_cleared_type", "cleared_type = '"+ClearedTransaction+"'")
+		}); err != nil {
+			return err
+		}
+	}
+	for _, cols := range [][]string{{"entity_id", "transaction_id"}, {"entity_id", "cleared_id"}} {
+		idxExists, err := schema.HasIndex(ctx, "ifrs_assignments", cols...)
+		if err != nil {
+			return err
+		}
+		if !idxExists {
+			if err := schema.Alter(ctx, "ifrs_assignments", func(t *schema.Blueprint) { t.Index(cols...) }); err != nil {
+				return err
+			}
+		}
+		fkExists, err := hasForeignKey(ctx, "ifrs_assignments", cols, "ifrs_journals", []string{"entity_id", "id"})
+		if err != nil {
+			return err
+		}
+		if !fkExists {
+			if err := schema.Alter(ctx, "ifrs_assignments", func(t *schema.Blueprint) {
+				t.Foreign(cols...).References("ifrs_journals", "entity_id", "id")
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

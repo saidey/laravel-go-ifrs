@@ -525,11 +525,16 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		if fx.exchangeRateID != nil {
 			rateValue = *fx.exchangeRateID
 		}
-		journalID, err = db.Table("ifrs_journals").InsertGetID(tx, db.Values{
+		values := db.Values{
 			"entity_id": l.entityID, "period_id": period.ID, "currency_id": currencyValue,
 			"exchange_rate_id": rateValue, "reference": journal.Reference,
 			"date": journal.Date, "narration": journal.Narration,
-		})
+		}
+		if journal.Type != "" {
+			values["type"] = string(journal.Type)
+			values["main_account_id"] = journal.MainAccountID
+		}
+		journalID, err = db.Table("ifrs_journals").InsertGetID(tx, values)
 		if err != nil {
 			return err
 		}

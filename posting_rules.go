@@ -25,6 +25,22 @@ func (t TransactionType) valid() bool {
 	}
 	return false
 }
+
+func (t TransactionType) assignable() bool {
+	switch t {
+	case ClientReceipt, SupplierPayment, CreditNote, DebitNote, JournalEntry:
+		return true
+	}
+	return false
+}
+
+func (t TransactionType) clearable() bool {
+	switch t {
+	case ClientInvoice, SupplierBill, JournalEntry:
+		return true
+	}
+	return false
+}
 func (t TransactionType) allowsMain(a AccountType) bool {
 	switch t {
 	case CashSale, CashPurchase, ContraEntry:
