@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	ifrs "github.com/saidey/laravel-go-ifrs"
+	"go.laravel.com/db"
 )
 
 type scheduleFixture struct {
@@ -574,5 +575,22 @@ func TestSchedulesPostAsAtClearances(t *testing.T) {
 	}
 	if len(agingAfter.Accounts) != 0 || agingAfter.Total != 0 {
 		t.Fatalf("expected empty aging at 2026-12-15, got accounts=%d total=%s", len(agingAfter.Accounts), agingAfter.Total)
+	}
+}
+
+func TestSchedulesBeforeClosingMigration(t *testing.T) {
+	ctx := database(t, true)
+	f := setupSchedules(t, ctx)
+	postScheduleTxn(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, "INV", "2026-11-01", "110", true)
+	if _, err := db.Exec(ctx, "DROP TABLE ifrs_closing_transactions"); err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, "2026-12-31")
+	if err != nil || schedule.Balances.UnclearedAmount != amount(t, "110") {
+		t.Fatalf("AccountSchedule = %+v, %v", schedule, err)
+	}
+	aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-12-31", nil)
+	if err != nil || aging.Total != amount(t, "110") {
+		t.Fatalf("AgingSchedule = %+v, %v", aging, err)
 	}
 }

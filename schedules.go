@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/schema"
 )
 
 // ErrInvalidAccountType is returned when an account or account type is not
@@ -296,9 +297,13 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			typeStrs[i] = string(t)
 		}
 
+		hasClosing, err := schema.HasTable(tx, "ifrs_closing_transactions")
+		if err != nil {
+			return err
+		}
 		clearedSub := l.clearedByTransactionSubquery(asAt)
 		var txnRows []txnRow
-		err = db.Table("ifrs_journals as j").
+		query := db.Table("ifrs_journals as j").
 			JoinOn("ifrs_entries as e", func(q *db.Query) *db.Query {
 				return q.WhereColumn("e.journal_id", "=", "j.id").
 					WhereColumn("e.entity_id", "=", "j.entity_id").
@@ -315,12 +320,15 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			Where("e."+entryCol, ">", 0).
 			WhereRaw("(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) > 0").
 			Select("j.id", "j.type", "j.date", "j.reference", "j.narration").
-			SelectRaw("e."+entryCol+" AS original_amount").
+			SelectRaw("e." + entryCol + " AS original_amount").
 			SelectRaw("COALESCE(a.cleared_amount, 0) AS cleared_amount").
-			SelectRaw("(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) AS uncleared_amount").
+			SelectRaw("(e." + entryCol + " - COALESCE(a.cleared_amount, 0)) AS uncleared_amount").
 			OrderBy("j.date").
-			OrderBy("j.id").
-			GetInto(tx, &txnRows)
+			OrderBy("j.id")
+		if hasClosing {
+			query = query.WhereRaw("NOT EXISTS (SELECT 1 FROM ifrs_closing_transactions ct WHERE ct.entity_id = j.entity_id AND ct.transaction_id = j.id)")
+		}
+		err = query.GetInto(tx, &txnRows)
 		if err != nil {
 			return err
 		}
@@ -451,9 +459,13 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			return err
 		}
 
+		hasClosing, err := schema.HasTable(tx, "ifrs_closing_transactions")
+		if err != nil {
+			return err
+		}
 		clearedSub := l.clearedByTransactionSubquery(asAt)
 		var txnBuckets []bucketRow
-		err = db.Table("ifrs_journals as j").
+		query := db.Table("ifrs_journals as j").
 			JoinOn("ifrs_accounts as acc", func(q *db.Query) *db.Query {
 				return q.WhereColumn("acc.id", "=", "j.main_account_id").
 					WhereColumn("acc.entity_id", "=", "j.entity_id").
@@ -479,8 +491,11 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 			SelectRaw("SUM(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) AS uncleared_amount").
 			GroupBy("j.main_account_id", "j.date").
 			OrderBy("j.main_account_id").
-			OrderBy("j.date").
-			GetInto(tx, &txnBuckets)
+			OrderBy("j.date")
+		if hasClosing {
+			query = query.WhereRaw("NOT EXISTS (SELECT 1 FROM ifrs_closing_transactions ct WHERE ct.entity_id = j.entity_id AND ct.transaction_id = j.id)")
+		}
+		err = query.GetInto(tx, &txnBuckets)
 		if err != nil {
 			return err
 		}
