@@ -20,9 +20,40 @@ func (l *Ledger) loadAccountsAndBalances(tx context.Context, from, to string) (E
 	if err != nil {
 		return Entity{}, nil, nil, err
 	}
+	accounts, balances, err := l.loadAccountsAndEntryBalances(tx, from, to)
+	if err != nil {
+		return Entity{}, nil, nil, err
+	}
+	return entity, accounts, balances, nil
+}
+
+func (l *Ledger) loadPeriodReportBalances(tx context.Context, asAt string) (Entity, []Account, map[int64]Amount, error) {
+	entity, err := l.lockEntity(tx, true)
+	if err != nil {
+		return Entity{}, nil, nil, err
+	}
+	period, err := l.periodForDate(tx, asAt)
+	if err != nil {
+		return Entity{}, nil, nil, err
+	}
+	accounts, balances, err := l.loadAccountsAndEntryBalances(tx, period.Start, asAt)
+	if err != nil {
+		return Entity{}, nil, nil, err
+	}
+	opening, err := sumPeriodBalances(tx, l.entityID, period.ID, 0)
+	if err != nil {
+		return Entity{}, nil, nil, err
+	}
+	if err := addBalances(balances, opening); err != nil {
+		return Entity{}, nil, nil, err
+	}
+	return entity, accounts, balances, nil
+}
+
+func (l *Ledger) loadAccountsAndEntryBalances(tx context.Context, from, to string) ([]Account, map[int64]Amount, error) {
 	var accounts []Account
 	if err := db.Table("ifrs_accounts").WhereEq("entity_id", l.entityID).OrderBy("code").OrderBy("id").GetInto(tx, &accounts); err != nil {
-		return Entity{}, nil, nil, err
+		return nil, nil, err
 	}
 	accountSet := make(map[int64]struct{}, len(accounts))
 	for _, account := range accounts {
@@ -34,33 +65,33 @@ func (l *Ledger) loadAccountsAndBalances(tx context.Context, from, to string) (E
 		query = query.Where("j.date", ">=", from)
 	}
 	var lines []Line
-	err = query.Where("j.date", "<=", to).Select("e.account_id", "e.debit", "e.credit").OrderBy("e.id").GetInto(tx, &lines)
+	err := query.Where("j.date", "<=", to).Select("e.account_id", "e.debit", "e.credit").OrderBy("e.id").GetInto(tx, &lines)
 	if err != nil {
-		return Entity{}, nil, nil, err
+		return nil, nil, err
 	}
 	balances := make(map[int64]Amount)
 	for _, line := range lines {
 		if line.Debit < 0 || line.Credit < 0 || (line.Debit == 0) == (line.Credit == 0) {
-			return Entity{}, nil, nil, ErrIntegrity
+			return nil, nil, ErrIntegrity
 		}
 		if _, ok := accountSet[line.AccountID]; !ok {
-			return Entity{}, nil, nil, ErrIntegrity
+			return nil, nil, ErrIntegrity
 		}
 		negCredit, err := negateAmount(line.Credit)
 		if err != nil {
-			return Entity{}, nil, nil, err
+			return nil, nil, err
 		}
 		delta, err := line.Debit.Add(negCredit)
 		if err != nil {
-			return Entity{}, nil, nil, err
+			return nil, nil, err
 		}
 		balance, err := balances[line.AccountID].Add(delta)
 		if err != nil {
-			return Entity{}, nil, nil, err
+			return nil, nil, err
 		}
 		balances[line.AccountID] = balance
 	}
-	return entity, accounts, balances, nil
+	return accounts, balances, nil
 }
 
 func (l *Ledger) loadCategories(tx context.Context) (map[int64]Category, error) {
@@ -174,30 +205,11 @@ func (l *Ledger) TrialBalance(ctx context.Context, asOf string) (TrialBalance, e
 	}
 	report := TrialBalance{EntityID: l.entityID, AsOf: asOf, Rows: []TrialBalanceRow{}}
 	err := db.Transaction(ctx, func(tx context.Context) error {
-		entity, err := l.lockEntity(tx, true)
+		entity, accounts, balances, err := l.loadPeriodReportBalances(tx, asOf)
 		if err != nil {
 			return err
 		}
 		report.Currency = entity.Currency
-		period, err := l.periodForDate(tx, asOf)
-		if err != nil {
-			return err
-		}
-		var accounts []Account
-		if err := db.Table("ifrs_accounts").WhereEq("entity_id", l.entityID).OrderBy("code").OrderBy("id").GetInto(tx, &accounts); err != nil {
-			return err
-		}
-		balances, err := sumPeriodBalances(tx, l.entityID, period.ID, 0)
-		if err != nil {
-			return err
-		}
-		entries, err := sumEntries(tx, l.entityID, period.Start, asOf, 0)
-		if err != nil {
-			return err
-		}
-		if err := addBalances(balances, entries); err != nil {
-			return err
-		}
 		for _, account := range accounts {
 			balance := balances[account.ID]
 			delete(balances, account.ID)
@@ -301,17 +313,18 @@ func (l *Ledger) IncomeStatement(ctx context.Context, from, to string) (IncomeSt
 	return report, nil
 }
 
-// BalanceSheet returns cumulative assets, liabilities, equity (including the
-// cumulative income-statement result), and reconciliation balances through asAt
-// inclusive in the entity's reporting currency, including soft-deleted accounts
-// and entries.
+// BalanceSheet returns assets, liabilities, equity (including the period's
+// income-statement result), and reconciliation balances as of asAt (inclusive)
+// for the reporting period covering asAt: opening balances for that period plus
+// posted entries from the period start through asAt, in the entity's reporting
+// currency, including soft-deleted accounts and entries.
 func (l *Ledger) BalanceSheet(ctx context.Context, asAt string) (BalanceSheet, error) {
 	if !dateValid(asAt) {
 		return BalanceSheet{}, ErrInvalid
 	}
 	report := BalanceSheet{EntityID: l.entityID, AsAt: asAt}
 	err := db.Transaction(ctx, func(tx context.Context) error {
-		entity, accounts, balances, err := l.loadAccountsAndBalances(tx, "", asAt)
+		entity, accounts, balances, err := l.loadPeriodReportBalances(tx, asAt)
 		if err != nil {
 			return err
 		}

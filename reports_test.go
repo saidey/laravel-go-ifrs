@@ -534,3 +534,67 @@ func TestBalanceSheetNetLossBalances(t *testing.T) {
 		t.Fatalf("loss BS = %+v", bs.Results)
 	}
 }
+
+func TestBalanceSheetAndIncomeStatementWithOpeningBalances(t *testing.T) {
+	ctx := database(t, false)
+	b := setup(t, ctx)
+
+	equity, err := b.ledger.CreateAccount(ctx, "3000", "Share Capital", ifrs.Equity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ledger.CreateBalance(ctx, ifrs.Balance{
+		AccountID:   b.bank.ID,
+		PeriodID:    b.period.ID,
+		Date:        "2026-01-01",
+		Reference:   "OB-BANK",
+		BalanceType: ifrs.BalanceDebit,
+		Amount:      amount(t, "500"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ledger.CreateBalance(ctx, ifrs.Balance{
+		AccountID:   equity.ID,
+		PeriodID:    b.period.ID,
+		Date:        "2026-01-01",
+		Reference:   "OB-EQ",
+		BalanceType: ifrs.BalanceCredit,
+		Amount:      amount(t, "500"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ledger.Post(ctx, ifrs.Journal{
+		Reference: "SALE-OB-1", Date: "2026-03-10", Narration: "Cash sale",
+		Lines: []ifrs.Line{
+			{AccountID: b.bank.ID, Debit: amount(t, "120")},
+			{AccountID: b.revenue.ID, Credit: amount(t, "120")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	is, err := b.ledger.IncomeStatement(ctx, "2026-01-01", "2026-03-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is.Results.NetProfit != amount(t, "120") {
+		t.Fatalf("IS NetProfit = %s, want 120.0000", is.Results.NetProfit)
+	}
+
+	bs, err := b.ledger.BalanceSheet(ctx, "2026-03-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bs.Results.Balanced {
+		t.Fatalf("BS not balanced: %+v", bs.Results)
+	}
+	if bs.Totals[ifrs.Assets] != amount(t, "620") {
+		t.Fatalf("BS Assets = %s, want 620.0000", bs.Totals[ifrs.Assets])
+	}
+	if bs.Totals[ifrs.StatementEquity] != amount(t, "-500") {
+		t.Fatalf("BS Equity = %s, want -500.0000", bs.Totals[ifrs.StatementEquity])
+	}
+	if bs.Results.NetProfit != amount(t, "-120") || bs.Results.TotalEquity != amount(t, "620") || bs.Results.NetAssets != amount(t, "620") {
+		t.Fatalf("BS Results = %+v", bs.Results)
+	}
+}
