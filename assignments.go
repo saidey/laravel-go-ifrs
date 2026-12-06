@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"go.laravel.com/db"
 )
@@ -32,6 +33,7 @@ type journalAssignmentInfo struct {
 	MainAccountID       int64
 	Credited            bool
 	Amount              Amount
+	LocalAmount         Amount
 	Compound            bool
 	CurrencyID          *int64
 	CurrencyCode        string
@@ -103,6 +105,7 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, entity Entity, jou
 	type resolvedEntry struct {
 		debit  Amount
 		credit Amount
+		local  Amount
 	}
 	var mainEntries []resolvedEntry
 	for _, entry := range entries {
@@ -118,7 +121,7 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, entity Entity, jou
 			d, c = fd, fc
 		}
 		if entry.AccountID == info.MainAccountID {
-			mainEntries = append(mainEntries, resolvedEntry{debit: d, credit: c})
+			mainEntries = append(mainEntries, resolvedEntry{debit: d, credit: c, local: entry.Debit + entry.Credit})
 		}
 	}
 	if len(mainEntries) == 0 {
@@ -128,6 +131,7 @@ func (l *Ledger) loadJournalForAssignment(tx context.Context, entity Entity, jou
 		info.Compound = true
 		return info, nil
 	}
+	info.LocalAmount = mainEntries[0].local
 	if mainEntries[0].debit > 0 {
 		info.Amount = mainEntries[0].debit
 		info.Credited = false
@@ -253,7 +257,10 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 			return ErrOverClearance
 		}
 
-		if txn.Rate != cleared.Rate && req.ForexAccountID == 0 {
+		txnShare := allocatedCarryingAmount(txn, assigned, req.Amount)
+		clearedShare := allocatedCarryingAmount(cleared, clearedSum, req.Amount)
+		forexDifference := txnShare - clearedShare
+		if (txn.Rate != cleared.Rate || forexDifference != 0) && req.ForexAccountID == 0 {
 			return ErrMissingForexAccount
 		}
 		var forexAccountValue any
@@ -283,8 +290,8 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 		if err != nil {
 			return err
 		}
-		if txn.Rate != cleared.Rate {
-			if err := l.postRealisedForex(tx, id, req.Date, req.Amount, txn, cleared.Rate, req.ForexAccountID); err != nil {
+		if forexDifference != 0 {
+			if err := l.postRealisedForex(tx, id, req.Date, forexDifference, txn, req.ForexAccountID); err != nil {
 				return err
 			}
 		}
@@ -306,18 +313,22 @@ func (l *Ledger) Assign(ctx context.Context, req AssignmentRequest) (Assignment,
 	return assignment, nil
 }
 
-func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date string, amount Amount, txn journalAssignmentInfo, clearedRate Rate, forexAccountID int64) error {
-	rateDiff := txn.Rate - clearedRate
-	absDiff := rateDiff
-	if absDiff < 0 {
-		absDiff = -absDiff
+// allocatedCarryingAmount apportions the posted local amount cumulatively, so
+// allocations always sum to the original entry when the journal is exhausted.
+func allocatedCarryingAmount(info journalAssignmentInfo, prior, allocation Amount) Amount {
+	share := func(part Amount) Amount {
+		n := new(big.Int).Mul(big.NewInt(int64(info.LocalAmount)), big.NewInt(int64(part)))
+		n.Add(n, big.NewInt(int64(info.Amount)/2))
+		n.Quo(n, big.NewInt(int64(info.Amount)))
+		return Amount(n.Int64())
 	}
-	forexAmount, err := amount.MulRate(absDiff)
-	if err != nil {
-		return err
-	}
-	if forexAmount == 0 {
-		return nil
+	return share(prior+allocation) - share(prior)
+}
+
+func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date string, difference Amount, txn journalAssignmentInfo, forexAccountID int64) error {
+	forexAmount := difference
+	if forexAmount < 0 {
+		forexAmount = -forexAmount
 	}
 
 	period, err := l.periodForDate(tx, date)
@@ -328,7 +339,7 @@ func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date 
 		return ErrPeriodClosed
 	}
 
-	mainCredit := (txn.Credited && rateDiff < 0) || (!txn.Credited && rateDiff > 0)
+	mainCredit := (txn.Credited && difference < 0) || (!txn.Credited && difference > 0)
 	var mainDebit, mainCred, forexDebit, forexCred int64
 	if mainCredit {
 		mainCred = int64(forexAmount)
@@ -339,11 +350,12 @@ func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date 
 	}
 
 	journalID, err := db.Table("ifrs_journals").InsertGetID(tx, db.Values{
-		"entity_id": l.entityID,
-		"period_id": period.ID,
-		"reference": fmt.Sprintf("FX-ASSIGN-%d", assignmentID),
-		"date":      date,
-		"narration": fmt.Sprintf("Realised forex on assignment %d", assignmentID),
+		"entity_id":   l.entityID,
+		"period_id":   period.ID,
+		"currency_id": txn.CurrencyID,
+		"reference":   fmt.Sprintf("FX-ASSIGN-%d", assignmentID),
+		"date":        date,
+		"narration":   fmt.Sprintf("Realised forex on assignment %d", assignmentID),
 	})
 	if err != nil {
 		return err
@@ -355,8 +367,8 @@ func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date 
 			"account_id":     txn.MainAccountID,
 			"debit":          mainDebit,
 			"credit":         mainCred,
-			"foreign_debit":  mainDebit,
-			"foreign_credit": mainCred,
+			"foreign_debit":  0,
+			"foreign_credit": 0,
 		},
 		db.Values{
 			"entity_id":      l.entityID,
@@ -364,8 +376,8 @@ func (l *Ledger) postRealisedForex(tx context.Context, assignmentID int64, date 
 			"account_id":     forexAccountID,
 			"debit":          forexDebit,
 			"credit":         forexCred,
-			"foreign_debit":  forexDebit,
-			"foreign_credit": forexCred,
+			"foreign_debit":  0,
+			"foreign_credit": 0,
 		},
 	)
 }

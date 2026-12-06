@@ -3,6 +3,7 @@ package ifrs_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -836,5 +837,114 @@ func TestAssignmentForeignCurrencyValidationAndIsolation(t *testing.T) {
 		ForexAccountID: otherForex.ID,
 	}); !errors.Is(err, ifrs.ErrNotFound) {
 		t.Fatalf("cross-entity forex account err = %v, want %v", err, ifrs.ErrNotFound)
+	}
+}
+
+func TestRealisedForexRoundedCarryingAmounts(t *testing.T) {
+	for _, tc := range []struct {
+		name, invoiceRate, receiptRate, invoiceAmount string
+		parts                                         []string
+	}{
+		{"round down", "1.5", "1.4", "0.0001", []string{"0.0001"}},
+		{"round up", "1.4", "1.5", "0.0001", []string{"0.0001"}},
+		{"three allocations", "1.5", "1.4", "0.0003", []string{"0.0001", "0.0001", "0.0001"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := database(t, false)
+			f := setupAssignments(t, ctx)
+			eur, err := f.ledger.CreateCurrency(ctx, "EUR", "Euro")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bank, err := f.ledger.CreateAccount(ctx, "1010", "Foreign bank", ifrs.Bank)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.ledger.SetAccountCurrency(ctx, bank.ID, eur.ID); err != nil {
+				t.Fatal(err)
+			}
+			fx, err := f.ledger.CreateAccount(ctx, "7100", "Forex", ifrs.NonOperatingRevenue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r1, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-06-30", rate(t, tc.invoiceRate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r2, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-07-01", "2026-12-31", rate(t, tc.receiptRate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv := postTypedFX(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, eur.ID, r1.ID, "INV", "2026-02-01", tc.invoiceAmount, true)
+			for i, part := range tc.parts {
+				rc := postTypedFX(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, bank.ID, eur.ID, r2.ID, fmt.Sprintf("RC-%d", i), "2026-08-01", part, false)
+				if _, err := f.ledger.Assign(ctx, ifrs.AssignmentRequest{TransactionID: rc, ClearedID: inv, Date: "2026-08-02", Amount: amount(t, part), ForexAccountID: fx.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if bal, err := f.ledger.ClosingBalance(ctx, f.receivable.ID, "2026-12-31"); err != nil || bal != 0 {
+				t.Fatalf("receivable = %s, %v", bal, err)
+			}
+		})
+	}
+}
+
+func TestRealisedForexIncludedInClosingTranslation(t *testing.T) {
+	for _, tc := range []struct{ name, receipt, want string }{{"full", "100", "0"}, {"partial", "40", "60"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := database(t, false)
+			f := setupAssignments(t, ctx)
+			eur, err := f.ledger.CreateCurrency(ctx, "EUR", "Euro")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.ledger.SetAccountCurrency(ctx, f.receivable.ID, eur.ID); err != nil {
+				t.Fatal(err)
+			}
+			bank, err := f.ledger.CreateAccount(ctx, "1010", "Foreign bank", ifrs.Bank)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.ledger.SetAccountCurrency(ctx, bank.ID, eur.ID); err != nil {
+				t.Fatal(err)
+			}
+			fx, err := f.ledger.CreateAccount(ctx, "7100", "Realised", ifrs.NonOperatingRevenue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			translation, err := f.ledger.CreateAccount(ctx, "3900", "Translation", ifrs.Equity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r1, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "2026-06-30", rate(t, "1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r2, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-07-01", "2026-12-31", rate(t, "1.1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.ledger.CreateClosingRate(ctx, f.period.ID, r1.ID); err != nil {
+				t.Fatal(err)
+			}
+			inv := postTypedFX(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, eur.ID, r1.ID, "INV", "2026-02-01", "100", true)
+			rc := postTypedFX(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, bank.ID, eur.ID, r2.ID, "RC", "2026-08-01", tc.receipt, false)
+			if _, err := f.ledger.Assign(ctx, ifrs.AssignmentRequest{TransactionID: rc, ClearedID: inv, Date: "2026-08-02", Amount: amount(t, tc.receipt), ForexAccountID: fx.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.ledger.AdjustPeriod(ctx, f.period.ID); err != nil {
+				t.Fatal(err)
+			}
+			txs, err := f.ledger.TranslateBalances(ctx, f.period.ID, translation.ID, f.receivable.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(txs) != 0 {
+				t.Fatalf("unexpected closing adjustment: %+v", txs)
+			}
+			if bal, err := f.ledger.ClosingBalance(ctx, f.receivable.ID, "2026-12-31"); err != nil || bal != amount(t, tc.want) {
+				t.Fatalf("receivable = %s, %v; want %s", bal, err, tc.want)
+			}
+		})
 	}
 }
