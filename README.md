@@ -44,7 +44,7 @@ Run the application's migrations:
 laravel migrate
 ```
 
-The package registers five `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
+The package registers six `ifrs_` tables and leaves your users table alone. The schema is new and is **not compatible with an existing PHP Eloquent IFRS database**. Install it into a separate database when evaluating a migration from PHP.
 
 ## Post a journal
 
@@ -78,6 +78,8 @@ Create books with `CreateEntity(ctx, name, currency)`, then call `ledger.CreateA
 
 Amounts have exactly four decimal places and use scaled signed integers in storage. `ParseAmount` rejects excess precision instead of rounding. `Amount(1)` means `0.0001`; construct currency amounts from decimal strings. JSON amounts are strings such as `"100.0000"`. Arithmetic that exceeds the signed 64-bit range returns `ErrOverflow`.
 
+To assign a category, call `CreateCategory` and `AssignCategory` on the entity ledger; pass category ID 0 to remove an assignment. The category type must match the account type. For transaction-specific account checks, set `Journal.Type` and `Journal.MainAccountID`. The main account must appear exactly once among the lines; remaining lines are checked as line accounts. Untyped journals retain general-journal behavior. Typed posting validates account types only; it does not implement document, VAT or settlement workflows.
+
 ## Exchange rates
 
 `ParseRate` accepts positive decimal strings with up to eight fractional places. Rates serialize as strings with eight places. `Amount.MulRate` converts using exact arithmetic and rounds half-up away from zero to four places, returning `ErrOverflow` if the result is out of range.
@@ -87,7 +89,8 @@ Amounts have exactly four decimal places and use scaled signed integers in stora
 - Laravel package registration and migrations.
 - [Eloquent IFRS-compatible schema description and DDL generator](docs/compat-schema.md); runtime compatibility is planned.
 - Independent entities, one reporting currency per entity, and all 18 upstream account type names.
-- Explicit account codes, unique within each entity.
+- Explicit account codes, unique within each entity, and entity-scoped typed categories.
+- Optional transaction-specific account checks and default statement section classification.
 - Non-overlapping reporting periods and a posting lock when a period closes.
 - Balanced general journals with multiple debit and credit lines.
 - Atomic journal and entry persistence through Laravel's database transaction context.
@@ -104,8 +107,9 @@ Posted entries have no public update/delete API. Database administrators can sti
 | Area | Status |
 | --- | --- |
 | General journal and trial balance | Initial implementation |
-| Categories, configurable account codes, richer account queries | Planned |
-| Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Planned |
+| Categories and statement section classification | Initial implementation |
+| Configurable account codes, richer account queries | Planned |
+| Cash sales/purchases, invoices/bills, receipts/payments, notes, contra entries | Account-type validation only; document workflows planned |
 | VAT calculation, inclusive/exclusive and compound VAT | Planned; tests currently post explicit tax splits |
 | Assignments, partial settlement and aging | Planned |
 | Exchange rate precision | Started; conversion arithmetic only |

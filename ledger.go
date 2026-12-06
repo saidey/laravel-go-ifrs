@@ -77,6 +77,63 @@ func (l *Ledger) CreateAccount(ctx context.Context, code, name string, kind Acco
 	return account, nil
 }
 
+// CreateCategory creates an entity-scoped account category.
+func (l *Ledger) CreateCategory(ctx context.Context, name string, kind AccountType) (Category, error) {
+	if !textValid(name, 200) || !kind.valid() {
+		return Category{}, ErrInvalid
+	}
+	var category Category
+	err := db.Transaction(ctx, func(tx context.Context) error {
+		if _, err := l.lock(tx); err != nil {
+			return err
+		}
+		id, err := db.Table("ifrs_categories").InsertGetID(tx, db.Values{"entity_id": l.entityID, "name": name, "type": string(kind)})
+		if err != nil {
+			return err
+		}
+		category = Category{ID: id, EntityID: l.entityID, Name: name, Type: kind}
+		return nil
+	})
+	return category, err
+}
+
+// AssignCategory assigns a matching category; categoryID zero removes it.
+func (l *Ledger) AssignCategory(ctx context.Context, accountID, categoryID int64) error {
+	if accountID <= 0 || categoryID < 0 {
+		return ErrInvalid
+	}
+	return db.Transaction(ctx, func(tx context.Context) error {
+		if _, err := l.lock(tx); err != nil {
+			return err
+		}
+		var account Account
+		err := l.scope("ifrs_accounts").WhereEq("id", accountID).FirstInto(tx, &account)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var value any
+		if categoryID != 0 {
+			var category Category
+			err = l.scope("ifrs_categories").WhereEq("id", categoryID).FirstInto(tx, &category)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if account.Type != category.Type {
+				return ErrCategoryType
+			}
+			value = categoryID
+		}
+		_, err = l.scope("ifrs_accounts").WhereEq("id", accountID).Update(tx, db.Values{"category_id": value})
+		return err
+	})
+}
+
 // OpenPeriod creates a non-overlapping period [start,end), allowing any fiscal
 // year start. Dates are calendar dates in YYYY-MM-DD, independent of timezone.
 func (l *Ledger) OpenPeriod(ctx context.Context, start, end string) (Period, error) {
@@ -191,19 +248,41 @@ func (l *Ledger) Post(ctx context.Context, journal Journal) (int64, error) {
 		if period.Closed {
 			return ErrPeriodClosed
 		}
-		seen := make(map[int64]bool)
+		if journal.Type == "" && journal.MainAccountID != 0 {
+			return ErrInvalid
+		}
+		if journal.Type != "" && (!journal.Type.valid() || journal.MainAccountID <= 0) {
+			return ErrInvalid
+		}
+		mainCount := 0
+		seen := make(map[int64]AccountType)
 		for _, line := range journal.Lines {
-			if seen[line.AccountID] {
-				continue
+			kind, ok := seen[line.AccountID]
+			if !ok {
+				var account Account
+				err := l.scope("ifrs_accounts").WhereEq("id", line.AccountID).FirstInto(tx, &account)
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("%w: account %d", ErrNotFound, line.AccountID)
+				}
+				if err != nil {
+					return err
+				}
+				kind = account.Type
+				seen[line.AccountID] = kind
 			}
-			exists, err := l.scope("ifrs_accounts").WhereEq("id", line.AccountID).Exists(tx)
-			if err != nil {
-				return err
+			if journal.Type != "" {
+				if line.AccountID == journal.MainAccountID {
+					mainCount++
+					if !journal.Type.allowsMain(kind) {
+						return fmt.Errorf("%w: %s", ErrMainAccount, journal.Type)
+					}
+				} else if !journal.Type.allowsLine(kind) {
+					return fmt.Errorf("%w: %s", ErrLineAccount, journal.Type)
+				}
 			}
-			if !exists {
-				return fmt.Errorf("%w: account %d", ErrNotFound, line.AccountID)
-			}
-			seen[line.AccountID] = true
+		}
+		if journal.Type != "" && mainCount != 1 {
+			return ErrInvalid
 		}
 		journalID, err = db.Table("ifrs_journals").InsertGetID(tx, db.Values{
 			"entity_id": l.entityID, "period_id": period.ID, "reference": journal.Reference,

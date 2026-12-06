@@ -15,9 +15,11 @@ This package targets Laravel Go directly and implements `laravel.Package`. Larav
 
 The PHP package relies on Eloquent models, traits, authentication state, scopes, and service providers. Go uses explicit entity-bound methods and returned errors. The accounting behavior is the compatibility target; PHP class signatures, database tables, and implicit authentication behavior are not preserved.
 
-`Journal` represents a complete posting request. Every line explicitly selects its debit or credit side. Higher-level documents will compile into this representation, so tax, settlement, and FX workflows share one posting boundary. The initial API supports a general journal only; it does not impose all of the upstream transaction-specific account restrictions.
+`Journal` represents a complete posting request. Every line explicitly selects its debit or credit side. Higher-level documents will compile into this representation, so tax, settlement, and FX workflows share one posting boundary. Untyped journals remain general journals. An optional transaction type and explicit main account ID enable upstream main and line account type checks; the main account must occur exactly once. These checks do not implement the higher-level documents, and the type is not persisted.
 
 Money uses integer ten-thousandths. This matches the precision shown in upstream worked examples without reproducing floating-point calculations. Four-place precision is an initial design choice; quantities, broader rounding policies, and currency-specific precision need separate treatment before adding tax and FX calculation.
+
+Categories are entity-scoped and their types must match assigned accounts. Native category IDs follow the existing integer IFRS keys, an explicit exception to the ordered UUID rule. The default balance sheet and income statement sections are exposed as account-type classification; configurable sections and reports are not implemented.
 
 Every scoped operation carries an entity ID explicitly. Composite foreign keys protect relationships at the database boundary. Entity authorization belongs to the host application. Per-entity locking serializes library writes and period closing; it is a correctness-first baseline that needs benchmarking before supporting large workloads.
 

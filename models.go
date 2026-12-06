@@ -10,6 +10,9 @@ var (
 	ErrPeriodMissing      = errors.New("ifrs: no reporting period covers this date")
 	ErrPeriodOverlap      = errors.New("ifrs: reporting periods overlap")
 	ErrDuplicateReference = errors.New("ifrs: journal reference already posted")
+	ErrCategoryType       = errors.New("ifrs: category type does not match account type")
+	ErrMainAccount        = errors.New("ifrs: invalid main account type")
+	ErrLineAccount        = errors.New("ifrs: invalid line account type")
 	ErrIntegrity          = errors.New("ifrs: ledger integrity violation")
 )
 
@@ -55,12 +58,20 @@ type Entity struct {
 	Currency string `json:"currency"`
 }
 
-type Account struct {
+type Category struct {
 	ID       int64       `json:"id"`
 	EntityID int64       `json:"entity_id"`
-	Code     string      `json:"code"`
 	Name     string      `json:"name"`
 	Type     AccountType `json:"type"`
+}
+
+type Account struct {
+	ID         int64       `json:"id"`
+	EntityID   int64       `json:"entity_id"`
+	Code       string      `json:"code"`
+	Name       string      `json:"name"`
+	Type       AccountType `json:"type"`
+	CategoryID *int64      `json:"category_id"`
 }
 
 // Period covers Start through the day before End. Dates use YYYY-MM-DD.
@@ -82,10 +93,12 @@ type Line struct {
 // Journal is a posting request in the entity's reporting currency.
 // Reference must be unique within the entity; it protects against duplicate posts.
 type Journal struct {
-	Reference string `json:"reference"`
-	Date      string `json:"date"`
-	Narration string `json:"narration"`
-	Lines     []Line `json:"lines"`
+	Type          TransactionType `json:"type,omitempty"`
+	MainAccountID int64           `json:"main_account_id,omitempty"`
+	Reference     string          `json:"reference"`
+	Date          string          `json:"date"`
+	Narration     string          `json:"narration"`
+	Lines         []Line          `json:"lines"`
 }
 
 type TrialBalanceRow struct {

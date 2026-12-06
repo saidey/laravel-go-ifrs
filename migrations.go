@@ -9,7 +9,7 @@ import (
 // Migrations returns fresh migration definitions for Laravel's migrator.
 // Registration is automatic when New() is in laravel.Options.Packages.
 func Migrations() []db.Migration {
-	return []db.Migration{{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables}}
+	return []db.Migration{{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables}, {Name: "2026_12_06_000002_create_categories", Run: createCategories}}
 }
 
 func createTables(ctx context.Context) error {
@@ -68,5 +68,20 @@ func createTables(ctx context.Context) error {
 		t.Index("entity_id", "account_id")
 		t.Foreign("entity_id", "journal_id").References("ifrs_journals", "entity_id", "id")
 		t.Foreign("entity_id", "account_id").References("ifrs_accounts", "entity_id", "id")
+	})
+}
+
+func createCategories(ctx context.Context) error {
+	if err := schema.Create(ctx, "ifrs_categories", func(t *schema.Blueprint) {
+		t.ID()
+		t.ForeignID("entity_id").References("ifrs_entities", "id")
+		t.String("name").Length(200)
+		t.String("type").Length(32)
+		t.Unique("entity_id", "id")
+	}); err != nil {
+		return err
+	}
+	return schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) {
+		t.ForeignID("category_id").Nullable().References("ifrs_categories", "id")
 	})
 }
