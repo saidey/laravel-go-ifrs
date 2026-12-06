@@ -1,6 +1,9 @@
 package ifrs
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var (
 	ErrInvalid              = errors.New("ifrs: invalid input")
@@ -55,19 +58,22 @@ func (t AccountType) valid() bool {
 
 // Entity is an independent set of books. Currency is its reporting currency.
 type Entity struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Currency string `json:"currency"`
+	DeletedAt *time.Time `json:"deleted_at"`
+	ID        int64      `json:"id"`
+	Name      string     `json:"name"`
+	Currency  string     `json:"currency"`
 }
 
 type Category struct {
-	ID       int64       `json:"id"`
-	EntityID int64       `json:"entity_id"`
-	Name     string      `json:"name"`
-	Type     AccountType `json:"type"`
+	DeletedAt *time.Time  `json:"deleted_at"`
+	ID        int64       `json:"id"`
+	EntityID  int64       `json:"entity_id"`
+	Name      string      `json:"name"`
+	Type      AccountType `json:"type"`
 }
 
 type Account struct {
+	DeletedAt  *time.Time  `json:"deleted_at"`
 	ID         int64       `json:"id"`
 	EntityID   int64       `json:"entity_id"`
 	Code       string      `json:"code"`
@@ -78,11 +84,12 @@ type Account struct {
 
 // Period covers Start through the day before End. Dates use YYYY-MM-DD.
 type Period struct {
-	ID       int64  `json:"id"`
-	EntityID int64  `json:"entity_id"`
-	Start    string `json:"start"`
-	End      string `json:"end"`
-	Closed   bool   `json:"closed"`
+	DeletedAt *time.Time `json:"deleted_at"`
+	ID        int64      `json:"id"`
+	EntityID  int64      `json:"entity_id"`
+	Start     string     `json:"start"`
+	End       string     `json:"end"`
+	Closed    bool       `json:"closed"`
 }
 
 // Line contains exactly one positive Debit or Credit.
@@ -118,4 +125,17 @@ type TrialBalance struct {
 	Rows        []TrialBalanceRow `json:"rows"`
 	TotalDebit  Amount            `json:"total_debit"`
 	TotalCredit Amount            `json:"total_credit"`
+}
+
+// RecycledObject identifies an object recorded for recycling.
+type RecycledObject struct {
+	ID             int64      `json:"id"`
+	EntityID       int64      `json:"entity_id"`
+	UserID         *int64     `json:"user_id"`
+	RecyclableType string     `json:"recyclable_type"`
+	RecyclableID   int64      `json:"recyclable_id"`
+	DestroyedAt    *time.Time `json:"destroyed_at"`
+	CreatedAt      *time.Time `json:"created_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	DeletedAt      *time.Time `json:"deleted_at"`
 }

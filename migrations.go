@@ -10,7 +10,7 @@ import (
 // Migrations returns fresh migration definitions for Laravel's migrator.
 // Registration is automatic when New() is in laravel.Options.Packages.
 func Migrations() []db.Migration {
-	return []db.Migration{{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables}, {Name: "2026_12_06_000002_create_categories", Run: createCategories}}
+	return []db.Migration{{Name: "2026_12_03_000001_create_go_ifrs_tables", Run: createTables}, {Name: "2026_12_06_000002_create_categories", Run: createCategories}, {Name: "2026_12_06_000003_add_recycling", Run: addRecycling}}
 }
 
 func createTables(ctx context.Context) error {
@@ -126,4 +126,48 @@ func createCategories(ctx context.Context) error {
 	return schema.Alter(ctx, "ifrs_accounts", func(t *schema.Blueprint) {
 		t.Foreign("entity_id", "category_id").References("ifrs_categories", "entity_id", "id")
 	})
+}
+
+// addRecycling can resume after a partially applied DDL migration.
+func addRecycling(ctx context.Context) error {
+	for _, table := range []string{"ifrs_entities", "ifrs_accounts", "ifrs_categories", "ifrs_periods", "ifrs_journals", "ifrs_entries"} {
+		exists, err := schema.HasColumn(ctx, table, "deleted_at")
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if err := schema.Alter(ctx, table, func(t *schema.Blueprint) { t.Timestamp("deleted_at").Nullable() }); err != nil {
+				return err
+			}
+		}
+	}
+	exists, err := schema.HasTable(ctx, "ifrs_recycled_objects")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := schema.Create(ctx, "ifrs_recycled_objects", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("entity_id").References("ifrs_entities", "id")
+			t.ForeignID("user_id").Nullable()
+			t.String("recyclable_type").Length(300)
+			t.BigInteger("recyclable_id")
+			t.DateTime("destroyed_at").Nullable()
+			t.Timestamp("created_at").Nullable()
+			t.Timestamp("updated_at").Nullable()
+			t.Timestamp("deleted_at").Nullable()
+		}); err != nil {
+			return err
+		}
+	}
+	exists, err = schema.HasIndex(ctx, "ifrs_recycled_objects", "entity_id", "recyclable_type", "recyclable_id")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return schema.Alter(ctx, "ifrs_recycled_objects", func(t *schema.Blueprint) {
+			t.Index("entity_id", "recyclable_type", "recyclable_id").Name("ifrs_recycled_lookup_index")
+		})
+	}
+	return nil
 }

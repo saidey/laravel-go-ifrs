@@ -143,3 +143,7 @@ The account category release changes the exported `Account` and `Journal` struct
 ### Rolling back account categories
 
 The migrator has no rollback callback. Back up the database and stop writers before a deliberate rollback. Export both all category definitions (including `id`, `entity_id`, `name`, `type`, and any other columns) and account-to-category assignments before rollback; both are lost during the rollback. Remove the accounts composite foreign key on `(entity_id, category_id)`, then its index, then the `category_id` column. Drop `ifrs_categories` after removing the foreign key, and delete the `2026_12_06_000002_create_categories` record from the migration table so the upgrade can run again. Use your database's schema tools; SQLite requires rebuilding `ifrs_accounts` while preserving its remaining columns, indexes, foreign keys, and data. Check foreign key integrity after the rebuild. After re-upgrading, restore category definitions first with their original IDs, or maintain an explicit old-to-new ID map; then restore account-to-category assignments using those IDs and check foreign key integrity again.
+
+### Upgrading
+
+Entity, Category, Account, and Period now include DeletedAt. Use keyed struct literals when constructing these types. Recycled objects have an optional user ID without a foreign key because the library does not own a users table. Financial reports include deleted records.

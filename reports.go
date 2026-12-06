@@ -18,13 +18,13 @@ func (l *Ledger) TrialBalance(ctx context.Context, asOf string) (TrialBalance, e
 	}
 	report := TrialBalance{EntityID: l.entityID, AsOf: asOf, Rows: []TrialBalanceRow{}}
 	err := db.Transaction(ctx, func(tx context.Context) error {
-		entity, err := l.lock(tx)
+		entity, err := l.lockEntity(tx, true)
 		if err != nil {
 			return err
 		}
 		report.Currency = entity.Currency
 		var accounts []Account
-		if err := l.scope("ifrs_accounts").OrderBy("code").GetInto(tx, &accounts); err != nil {
+		if err := db.Table("ifrs_accounts").WhereEq("entity_id", l.entityID).OrderBy("code").GetInto(tx, &accounts); err != nil {
 			return err
 		}
 		var lines []Line

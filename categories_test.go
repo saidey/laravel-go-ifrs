@@ -123,10 +123,13 @@ func TestCategoriesMigrationUpgradesExistingBooks(t *testing.T) {
 	if _, err := (db.Migrator{DB: conn, Migrations: migrations[:1]}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	b := setup(t, ctx)
+	if _, err := db.Exec(ctx, "INSERT INTO ifrs_entities (name, currency) VALUES (?, ?)", "Existing", "USD"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := (db.Migrator{DB: conn, Migrations: migrations}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	b := setup(t, ctx)
 	category, err := b.ledger.CreateCategory(ctx, "Banks", ifrs.Bank)
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +196,7 @@ func TestCategoriesRollbackRoundTrip(t *testing.T) {
 		"DROP TABLE ifrs_accounts",
 		"ALTER TABLE accounts_backup RENAME TO ifrs_accounts",
 		"DROP TABLE ifrs_categories",
-		"DELETE FROM migrations WHERE migration = '2026_12_06_000002_create_categories'",
+		"DELETE FROM migrations WHERE migration IN ('2026_12_06_000002_create_categories', '2026_12_06_000003_add_recycling')",
 		"PRAGMA foreign_keys = ON",
 	} {
 		if _, err := db.Exec(ctx, statement); err != nil {
@@ -215,7 +218,7 @@ func TestCategoriesRollbackRoundTrip(t *testing.T) {
 		}
 	}
 	checkForeignKeys()
-	if ran, err := migrator.Migrate(ctx); err != nil || ran != 1 {
+	if ran, err := migrator.Migrate(ctx); err != nil || ran != 2 {
 		t.Fatalf("re-upgrade: ran %d: %v", ran, err)
 	}
 	for _, category := range categories {

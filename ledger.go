@@ -36,17 +36,25 @@ type Ledger struct{ entityID int64 }
 func ForEntity(entityID int64) *Ledger { return &Ledger{entityID: entityID} }
 
 func (l *Ledger) scope(table string) *db.Query {
-	return db.Table(table).WhereEq("entity_id", l.entityID)
+	return db.Table(table).WhereEq("entity_id", l.entityID).WhereNull("deleted_at")
 }
 
 // lock serializes all library mutations for this entity, including closing a
 // period concurrently with a posting. SQLite uses its transaction write lock.
 func (l *Ledger) lock(ctx context.Context) (Entity, error) {
+	return l.lockEntity(ctx, false)
+}
+
+func (l *Ledger) lockEntity(ctx context.Context, includeDeleted bool) (Entity, error) {
 	var entity Entity
 	if l.entityID <= 0 {
 		return entity, ErrNotFound
 	}
-	err := db.Table("ifrs_entities").WhereEq("id", l.entityID).LockForUpdate().FirstInto(ctx, &entity)
+	query := db.Table("ifrs_entities").WhereEq("id", l.entityID)
+	if !includeDeleted {
+		query = query.WhereNull("deleted_at")
+	}
+	err := query.LockForUpdate().FirstInto(ctx, &entity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return entity, ErrNotFound
 	}
