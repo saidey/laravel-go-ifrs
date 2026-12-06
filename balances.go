@@ -104,7 +104,7 @@ func (l *Ledger) CreateBalance(ctx context.Context, balance Balance) (Balance, e
 // period starting in year, in the entity's reporting currency. Debits are
 // positive and credits are negative.
 func (l *Ledger) OpeningBalance(ctx context.Context, accountID int64, year int) (Amount, error) {
-	if accountID <= 0 || year < 1 || year > 9999 {
+	if accountID <= 0 || year < 1 || year > 9998 {
 		return 0, ErrInvalid
 	}
 	var total Amount

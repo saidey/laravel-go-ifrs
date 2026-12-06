@@ -424,3 +424,29 @@ func TestBalanceMigrationRetryable(t *testing.T) {
 		t.Fatalf("OpeningBalance after retry = %s, %v", got, err)
 	}
 }
+
+func TestOpeningBalanceMaxYear(t *testing.T) {
+	ctx := database(t, false)
+	b := setup(t, ctx)
+
+	if _, err := b.ledger.OpeningBalance(ctx, b.bank.ID, 9999); !errors.Is(err, ifrs.ErrInvalid) {
+		t.Fatalf("OpeningBalance(9999) err = %v, want ErrInvalid", err)
+	}
+
+	p, err := b.ledger.OpenFiscalYear(ctx, 9998)
+	if err != nil {
+		t.Fatalf("OpenFiscalYear(9998) err = %v", err)
+	}
+	if _, err := b.ledger.CreateBalance(ctx, ifrs.Balance{
+		AccountID:   b.bank.ID,
+		PeriodID:    p.ID,
+		BalanceType: ifrs.BalanceDebit,
+		Amount:      amount(t, "75"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.ledger.OpeningBalance(ctx, b.bank.ID, 9998)
+	if err != nil || got != amount(t, "75") {
+		t.Fatalf("OpeningBalance(9998) = %s, %v", got, err)
+	}
+}
