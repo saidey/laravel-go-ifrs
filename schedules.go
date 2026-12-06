@@ -187,14 +187,33 @@ func calendarAgeDays(itemDate, asAt string) (int, error) {
 	return int(to.Sub(from).Hours() / 24), nil
 }
 
-func (l *Ledger) clearedByTransactionSubquery(asAt string) *db.Query {
-	return db.Table("ifrs_assignments").
-		Select("cleared_id").
-		SelectRaw("SUM(amount) AS cleared_amount").
-		WhereEq("entity_id", l.entityID).
-		WhereEq("cleared_type", ClearedTransaction).
-		Where("date", "<=", asAt).
-		GroupBy("cleared_id")
+func (l *Ledger) clearedByTransactionSubquery(asAt, periodStart string, accountType AccountType, accountID int64) *db.Query {
+	q := db.Table("ifrs_assignments as assignment").
+		JoinOn("ifrs_journals as cleared", func(q *db.Query) *db.Query {
+			return q.WhereColumn("cleared.id", "=", "assignment.cleared_id").WhereColumn("cleared.entity_id", "=", "assignment.entity_id")
+		}).
+		JoinOn("ifrs_accounts as account", func(q *db.Query) *db.Query {
+			return q.WhereColumn("account.id", "=", "cleared.main_account_id").WhereColumn("account.entity_id", "=", "cleared.entity_id").WhereEq("account.type", string(accountType))
+		}).
+		Select("assignment.cleared_id").SelectRaw("SUM(assignment.amount) AS cleared_amount").
+		WhereEq("assignment.entity_id", l.entityID).WhereEq("assignment.cleared_type", ClearedTransaction).
+		Where("assignment.date", "<=", asAt).Where("cleared.date", ">=", periodStart).Where("cleared.date", "<=", asAt).
+		GroupBy("assignment.cleared_id")
+	if accountID > 0 {
+		q = q.WhereEq("cleared.main_account_id", accountID)
+	}
+	return q
+}
+
+func scheduleAmounts(original, foreign, cleared Amount, rate Rate) (Amount, Amount, error) {
+	converted, err := cleared.MulRate(rate)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cleared >= foreign || converted > original {
+		converted = original
+	}
+	return converted, original - converted, nil
 }
 
 // AccountSchedule returns the outstanding clearable transactions and opening
@@ -289,7 +308,8 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			Narration       string `db:"narration"`
 			OriginalAmount  Amount `db:"original_amount"`
 			ClearedAmount   Amount `db:"cleared_amount"`
-			UnclearedAmount Amount `db:"uncleared_amount"`
+			ForeignAmount   Amount `db:"foreign_amount"`
+			Rate            Rate   `db:"rate"`
 		}
 
 		typeStrs := make([]string, len(txnTypes))
@@ -301,7 +321,7 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 		if err != nil {
 			return err
 		}
-		clearedSub := l.clearedByTransactionSubquery(asAt)
+		clearedSub := l.clearedByTransactionSubquery(asAt, period.Start, account.Type, account.ID)
 		var txnRows []txnRow
 		query := db.Table("ifrs_journals as j").
 			JoinOn("ifrs_entries as e", func(q *db.Query) *db.Query {
@@ -311,6 +331,7 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 					WhereNull("e.deleted_at")
 			}).
 			LeftJoinSub(clearedSub, "a", "a.cleared_id", "=", "j.id").
+			LeftJoin("ifrs_exchange_rates as er", "er.id", "=", "j.exchange_rate_id").
 			WhereEq("j.entity_id", l.entityID).
 			WhereNull("j.deleted_at").
 			WhereEq("j.main_account_id", account.ID).
@@ -318,11 +339,12 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 			Where("j.date", ">=", period.Start).
 			Where("j.date", "<=", asAt).
 			Where("e."+entryCol, ">", 0).
-			WhereRaw("(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) > 0").
+			WhereRaw("COALESCE(e.foreign_"+entryCol+", e."+entryCol+") > COALESCE(a.cleared_amount, 0)").
 			Select("j.id", "j.type", "j.date", "j.reference", "j.narration").
 			SelectRaw("e." + entryCol + " AS original_amount").
 			SelectRaw("COALESCE(a.cleared_amount, 0) AS cleared_amount").
-			SelectRaw("(e." + entryCol + " - COALESCE(a.cleared_amount, 0)) AS uncleared_amount").
+			SelectRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") AS foreign_amount").
+			SelectRaw("COALESCE(er.rate, 100000000) AS rate").
 			OrderBy("j.date").
 			OrderBy("j.id")
 		if hasClosing {
@@ -334,6 +356,13 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 		}
 
 		for _, row := range txnRows {
+			cleared, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
+			if err != nil {
+				return err
+			}
+			if uncleared <= 0 {
+				continue
+			}
 			age, err := calendarAgeDays(row.Date, asAt)
 			if err != nil {
 				return err
@@ -346,8 +375,8 @@ func (l *Ledger) AccountSchedule(ctx context.Context, accountID int64, asAt stri
 				Reference:       row.Reference,
 				Narration:       row.Narration,
 				OriginalAmount:  row.OriginalAmount,
-				ClearedAmount:   row.ClearedAmount,
-				UnclearedAmount: row.UnclearedAmount,
+				ClearedAmount:   cleared,
+				UnclearedAmount: uncleared,
 				Age:             age,
 			}
 			if err := addScheduleItem(&report, item); err != nil {
@@ -463,8 +492,16 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 		if err != nil {
 			return err
 		}
-		clearedSub := l.clearedByTransactionSubquery(asAt)
-		var txnBuckets []bucketRow
+		clearedSub := l.clearedByTransactionSubquery(asAt, period.Start, accountType, 0)
+		type agingTxnRow struct {
+			AccountID      int64  `db:"account_id"`
+			Date           string `db:"date"`
+			OriginalAmount Amount `db:"original_amount"`
+			ForeignAmount  Amount `db:"foreign_amount"`
+			ClearedAmount  Amount `db:"cleared_amount"`
+			Rate           Rate   `db:"rate"`
+		}
+		var txnRows []agingTxnRow
 		query := db.Table("ifrs_journals as j").
 			JoinOn("ifrs_accounts as acc", func(q *db.Query) *db.Query {
 				return q.WhereColumn("acc.id", "=", "j.main_account_id").
@@ -479,23 +516,26 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 					WhereNull("e.deleted_at")
 			}).
 			LeftJoinSub(clearedSub, "a", "a.cleared_id", "=", "j.id").
+			LeftJoin("ifrs_exchange_rates as er", "er.id", "=", "j.exchange_rate_id").
 			WhereEq("j.entity_id", l.entityID).
 			WhereNull("j.deleted_at").
 			WhereIn("j.type", typeStrs).
 			Where("j.date", ">=", period.Start).
 			Where("j.date", "<=", asAt).
 			Where("e."+entryCol, ">", 0).
-			WhereRaw("(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) > 0").
+			WhereRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") > COALESCE(a.cleared_amount, 0)").
 			SelectRaw("j.main_account_id AS account_id").
 			Select("j.date").
-			SelectRaw("SUM(e."+entryCol+" - COALESCE(a.cleared_amount, 0)) AS uncleared_amount").
-			GroupBy("j.main_account_id", "j.date").
+			SelectRaw("e." + entryCol + " AS original_amount").
+			SelectRaw("COALESCE(e.foreign_" + entryCol + ", e." + entryCol + ") AS foreign_amount").
+			SelectRaw("COALESCE(a.cleared_amount, 0) AS cleared_amount").
+			SelectRaw("COALESCE(er.rate, 100000000) AS rate").
 			OrderBy("j.main_account_id").
 			OrderBy("j.date")
 		if hasClosing {
 			query = query.WhereRaw("NOT EXISTS (SELECT 1 FROM ifrs_closing_transactions ct WHERE ct.entity_id = j.entity_id AND ct.transaction_id = j.id)")
 		}
-		err = query.GetInto(tx, &txnBuckets)
+		err = query.GetInto(tx, &txnRows)
 		if err != nil {
 			return err
 		}
@@ -543,6 +583,14 @@ func (l *Ledger) AgingSchedule(ctx context.Context, accountType AccountType, asA
 
 		if err := accumulate(balBuckets); err != nil {
 			return err
+		}
+		txnBuckets := make([]bucketRow, 0, len(txnRows))
+		for _, row := range txnRows {
+			_, uncleared, err := scheduleAmounts(row.OriginalAmount, row.ForeignAmount, row.ClearedAmount, row.Rate)
+			if err != nil {
+				return err
+			}
+			txnBuckets = append(txnBuckets, bucketRow{AccountID: row.AccountID, Date: row.Date, UnclearedAmount: uncleared})
 		}
 		if err := accumulate(txnBuckets); err != nil {
 			return err

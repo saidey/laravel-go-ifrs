@@ -740,3 +740,62 @@ func TestCrossFeatureForeignCurrencyReceivableAccountScheduleAfterTranslation(t 
 		})
 	}
 }
+
+func TestCrossFeatureForeignCurrencyScheduleClearances(t *testing.T) {
+	ctx := database(t, false)
+	f := setupAssignments(t, ctx)
+	eur, err := f.ledger.CreateCurrency(ctx, "EUR", "Euro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx, err := f.ledger.CreateExchangeRate(ctx, eur.ID, "2026-01-01", "", rate(t, "1.5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.SetAccountCurrency(ctx, f.bank.ID, eur.ID); err != nil {
+		t.Fatal(err)
+	}
+	invoice := postTypedFX(t, f.ledger, ctx, ifrs.ClientInvoice, f.receivable.ID, f.revenue.ID, eur.ID, fx.ID, "FX-INV", "2026-01-01", "1.0001", true)
+	receipt := postTypedFX(t, f.ledger, ctx, ifrs.ClientReceipt, f.receivable.ID, f.bank.ID, eur.ID, fx.ID, "FX-RC", "2026-01-02", "1.0001", false)
+	assign := func(value, date string) {
+		t.Helper()
+		_, err := f.ledger.Assign(ctx, ifrs.AssignmentRequest{TransactionID: receipt, ClearedID: invoice, Date: date, Amount: amount(t, value)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assign("0.0001", "2026-01-03")
+	schedule, err := f.ledger.AccountSchedule(ctx, f.receivable.ID, "2026-01-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedule.Transactions) != 1 {
+		t.Fatalf("transactions = %+v", schedule.Transactions)
+	}
+	item := schedule.Transactions[0]
+	if item.OriginalAmount != amount(t, "1.5002") || item.ClearedAmount != amount(t, "0.0002") || item.UnclearedAmount != amount(t, "1.5000") {
+		t.Fatalf("partial schedule item = %+v", item)
+	}
+	aging, err := f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-01-03", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aging.Total != amount(t, "1.5000") || aging.Balances["current"] != amount(t, "1.5000") {
+		t.Fatalf("partial aging = %+v", aging)
+	}
+	assign("1.0000", "2026-01-04")
+	schedule, err = f.ledger.AccountSchedule(ctx, f.receivable.ID, "2026-01-04")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(schedule.Transactions) != 0 || schedule.Balances.UnclearedAmount != 0 {
+		t.Fatalf("full schedule = %+v", schedule)
+	}
+	aging, err = f.ledger.AgingSchedule(ctx, ifrs.Receivable, "2026-01-04", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aging.Accounts) != 0 || aging.Total != 0 {
+		t.Fatalf("full aging = %+v", aging)
+	}
+}
