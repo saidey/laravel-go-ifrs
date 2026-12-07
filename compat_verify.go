@@ -178,12 +178,17 @@ type CompatChainAnchor struct {
 	ExpectedRowCount *int64
 }
 
-// VerifyCompatLedgerChainStrict verifies the full chain from ID 1 and returns
-// an error for gaps, an unverified leading predecessor, mismatches, or a
-// missing or failed independent anchor. Callers must obtain the anchor from
-// trusted storage outside the ledger being verified. A row count alone cannot
-// authenticate rewritten rows, and even a head hash cannot authenticate the
-// earlier chain if an attacker can rewrite rows and the trusted checkpoint.
+// VerifyCompatLedgerChainStrict checks chain continuity from ID 1. It rejects
+// gaps, an unverified leading predecessor, and legacy hash mismatches. It
+// requires an expected head hash, row count, or both from independently
+// maintained trusted storage. Every supplied anchor must match, allowing
+// detection of truncation relative to the checkpoint. A row count only
+// anchors the length of the chain.
+//
+// Even with both anchors, strict verification cannot attest exact row values.
+// The legacy PHP format concatenates fields without delimiters and rounds
+// decimal amounts, so different rows can produce the same digest. See
+// VerifyCompatLedgerChain for consistent snapshot requirements.
 func VerifyCompatLedgerChainStrict(ctx context.Context, db CompatQueryer, dialect string, opts CompatHashOptions, appKey string, limit int64, anchor CompatChainAnchor) (CompatChainReport, error) {
 	if anchor.ExpectedHeadHash == "" && anchor.ExpectedRowCount == nil {
 		return CompatChainReport{}, fmt.Errorf("ifrs: strict ledger verification requires an anchor")

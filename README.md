@@ -121,7 +121,13 @@ Single-currency account types (`Bank`) require their account currency (set with 
 
 `VerifyCompatLedgerChain` reports hash mismatches and missing ID ranges, but gaps do not cause an error. A predecessor read before the requested start is used without verification. Its report alone cannot detect a truncated tail or an empty ledger.
 
-`VerifyCompatLedgerChainStrict` checks the full chain from ID 1 and fails on a mismatch, any gap, or an unverified leading predecessor. Supply an expected head hash or row count captured independently in trusted storage with `CompatChainAnchor`. A trusted head hash is needed to detect rewritten rows at the same count. The legacy hash chain cannot establish integrity if an attacker can rewrite both ledger hashes and the trusted checkpoint. Use a consistent read-only transaction when writers may be active, as described in the function documentation.
+`VerifyCompatLedgerChainStrict` checks chain continuity from ID 1. It rejects gaps, an unverified leading predecessor, and rows whose recomputed legacy hash differs from the stored hash. Supply an independently recorded expected head hash, row count, or both from trusted storage with `CompatChainAnchor`. The verifier checks each supplied value against the scanned chain to detect truncation relative to that checkpoint. A count alone only checks the length of the chain.
+
+Even with both anchors, strict verification cannot attest exact row values. The PHP-compatible format concatenates fields without delimiters and rounds decimal amounts through PHP's numeric conversion and formatting. Distinct rows can therefore produce identical serialized bytes and the same digest. Use a consistent read-only transaction when writers may be active, as described in the function documentation.
+
+### Exact attestation
+
+Exact row attestation would require a separate, versioned canonical checkpoint. Compute its digest over rows ordered by ID, with the ledger identity, row count, row IDs, and every attested field encoded with explicit types, lengths, and null markers. Encode the exact stored amounts without PHP rounding. Record the checkpoint independently in trusted storage and verify it against a consistent snapshot. A future implementation can store this checkpoint alongside the PHP-compatible chain.
 
 ## Implemented
 
