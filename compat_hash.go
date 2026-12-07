@@ -35,6 +35,7 @@ type CompatHashOptions struct {
 
 // CompatLedgerHash computes the eloquent-ifrs ledger hash. An empty algorithm
 // selects sha256. prev is the previous hash, or the application key for the first row.
+// Amounts longer than 1078 bytes or that round to binary64 infinity return ErrInvalidAmount.
 func CompatLedgerHash(options CompatHashOptions, prev string, row CompatLedgerRow) (string, error) {
 	serialized, err := compatLedgerString(prev, row, options.Precision)
 	if err != nil {

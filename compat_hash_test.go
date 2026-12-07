@@ -2,6 +2,7 @@ package ifrs
 
 import (
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +20,6 @@ func TestPHPLedgerAmountString(t *testing.T) {
 		{"0.0001", 14, "0.0001"}, {"0.00001", 14, "1.0E-5"}, {"-0", 14, "-0"}, {"1234567890.1234", 14, "1234567890.1234"},
 		{"100000000000000", 0, "1.0E+14"}, {"100000000000000", -1, "100000000000000"}, {"100000000000000000", -1, "1.0E+17"},
 		{"1.2345678901234567", -1, "1.2345678901234567"}, {"0.00001", -1, "1.0E-5"}, {"12345", 3, "1.23E+4"},
-		{"1" + strings.Repeat("0", 309), 14, "INF"}, {"-1" + strings.Repeat("0", 309), 14, "-INF"},
-		{"-1" + strings.Repeat("0", 309), 3, "-IN"},
 		{"0." + strings.Repeat("0", 323) + "5", 14, "4.9406564584125E-324"},
 		{"0." + strings.Repeat("0", 323) + "5", -1, "5.0E-324"},
 		{"-0." + strings.Repeat("0", 323) + "1", 14, "-0"},
@@ -130,6 +129,27 @@ func TestCompatLedgerHash(t *testing.T) {
 		row.Amount = invalid
 		if _, err := CompatLedgerHash(CompatHashOptions{}, "test-key", row); !errors.Is(err, ErrInvalidAmount) {
 			t.Errorf("invalid amount %q: got %v, want ErrInvalidAmount", invalid, err)
+		}
+	}
+}
+
+func TestCompatLedgerHashAmountBounds(t *testing.T) {
+	// The binary64 overflow midpoint rounds up. One integer below it still
+	// rounds to the largest finite value.
+	overflowMidpoint := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 1024), new(big.Int).Lsh(big.NewInt(1), 970))
+	lastFinite := new(big.Int).Sub(overflowMidpoint, big.NewInt(1)).String()
+	longest := "-0." + strings.Repeat("0", 1075)
+
+	for _, amount := range []string{lastFinite, "-" + lastFinite, longest} {
+		if hash, err := CompatLedgerHash(CompatHashOptions{}, "test-key", CompatLedgerRow{Amount: amount}); err != nil || hash == "" {
+			t.Errorf("valid amount (%d bytes): hash %q, error %v", len(amount), hash, err)
+		}
+	}
+	for _, amount := range []string{overflowMidpoint.String(), "-" + overflowMidpoint.String(), longest + "0"} {
+		for _, precision := range []int{-1, 0, 3} {
+			if hash, err := CompatLedgerHash(CompatHashOptions{Precision: precision}, "test-key", CompatLedgerRow{Amount: amount}); hash != "" || !errors.Is(err, ErrInvalidAmount) {
+				t.Errorf("invalid amount (%d bytes), precision %d: hash %q, error %v", len(amount), precision, hash, err)
+			}
 		}
 	}
 }

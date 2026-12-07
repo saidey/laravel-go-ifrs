@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// The smallest binary64 rounding midpoint is 2^-1075. Its exact decimal
+// needs 1075 fractional digits, plus room for the sign, leading zero, and dot.
+const maxCompatLedgerAmountLength = 1075 + 3
+
 var compatLedgerAmountPattern = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 
 // phpLedgerAmountString reproduces implode's conversion of floatval(amount).
@@ -17,7 +21,7 @@ func phpLedgerAmountString(amount string, precision int) (string, error) {
 	if precision < -1 {
 		return "", fmt.Errorf("ifrs: invalid ledger hash precision %d", precision)
 	}
-	if !compatLedgerAmountPattern.MatchString(amount) {
+	if len(amount) > maxCompatLedgerAmountLength || !compatLedgerAmountPattern.MatchString(amount) {
 		return "", ErrInvalidAmount
 	}
 	if precision == 0 {
@@ -30,11 +34,7 @@ func phpLedgerAmountString(amount string, precision int) (string, error) {
 	value, _ := new(big.Rat).SetString(amount)
 	binary := roundCompatBinary(value.Num(), value.Denom())
 	if binary.exponent > 971 { // Beyond the largest finite binary64 exponent with a 53-bit significand.
-		infinity := sign + "INF"
-		if precision > 0 {
-			infinity = infinity[:min(precision, len(infinity))]
-		}
-		return infinity, nil
+		return "", ErrInvalidAmount
 	}
 	if binary.significand == 0 {
 		return sign + "0", nil
