@@ -182,3 +182,110 @@ func TestVerifyCompatLedgerChainStoredDecimal(t *testing.T) {
 		t.Fatalf("changed decimal: %+v", report)
 	}
 }
+
+func TestVerifyCompatLedgerChainStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    string
+		anchor    string
+		wantError bool
+	}{
+		{"valid", "", "both", false},
+		{"valid count only", "", "count", false},
+		{"valid hash only", "", "hash", false},
+		{"missing anchor", "", "", true},
+		{"wrong hash", "", "wrong hash", true},
+		{"wrong count", "", "wrong count", true},
+		{"leading gap", "DELETE FROM ifrs_ledgers WHERE id = 1", "both", true},
+		{"interior gap", "DELETE FROM ifrs_ledgers WHERE id = 2", "both", true},
+		{"gap with recomputed hash", "gap with recomputed hash", "count", true},
+		{"tail truncation", "DELETE FROM ifrs_ledgers WHERE id = 3", "both", true},
+		{"all rows removed", "DELETE FROM ifrs_ledgers", "both", true},
+		{"unverified zero predecessor", "UPDATE ifrs_ledgers SET id = 0 WHERE id = 1", "both", true},
+		{"unverified negative predecessor", "UPDATE ifrs_ledgers SET id = -1 WHERE id = 1", "both", true},
+		{"hash mismatch", "UPDATE ifrs_ledgers SET amount = 9 WHERE id = 2", "both", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, err := sql.Open("sqlite", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			_, err = database.Exec(`CREATE TABLE ifrs_ledgers (
+				id INTEGER, entity_id INTEGER, transaction_id INTEGER, currency_id INTEGER,
+				vat_id INTEGER, post_account INTEGER, folio_account INTEGER, line_item_id INTEGER,
+				posting_date TEXT, entry_type TEXT, amount NUMERIC, created_at TEXT, hash TEXT
+			)`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			date := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+			previous := "test-key"
+			for id := int64(1); id <= 3; id++ {
+				row := CompatLedgerRow{EntityID: 1, TransactionID: id, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: "1", CreatedAt: date}
+				hash, err := CompatLedgerHash(CompatHashOptions{}, previous, row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = database.Exec(`INSERT INTO ifrs_ledgers VALUES (?, 1, ?, 1, NULL, 2, 3, NULL, ?, 'D', 1, ?, ?)`, id, id, date.Format("2006-01-02 15:04:05"), date.Format("2006-01-02 15:04:05"), hash)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous = hash
+			}
+			count := int64(3)
+			var anchor CompatChainAnchor
+			switch tc.anchor {
+			case "both":
+				anchor = CompatChainAnchor{ExpectedHeadHash: previous, ExpectedRowCount: &count}
+			case "count":
+				anchor.ExpectedRowCount = &count
+			case "hash":
+				anchor.ExpectedHeadHash = previous
+			case "wrong hash":
+				anchor.ExpectedHeadHash = "wrong"
+			case "wrong count":
+				count++
+				anchor.ExpectedRowCount = &count
+			}
+			if tc.change == "gap with recomputed hash" {
+				row := CompatLedgerRow{EntityID: 1, TransactionID: 3, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: "1", CreatedAt: date}
+				hash, err := CompatLedgerHash(CompatHashOptions{}, "test-key", row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = database.Exec("DELETE FROM ifrs_ledgers WHERE id = 2"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = database.Exec("UPDATE ifrs_ledgers SET hash = ? WHERE id = 3", hash); err != nil {
+					t.Fatal(err)
+				}
+				count = 2
+			} else if tc.change != "" {
+				if _, err := database.Exec(tc.change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report, err := VerifyCompatLedgerChainStrict(t.Context(), database, "sqlite", CompatHashOptions{}, "test-key", 1, anchor)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("report %+v, error %v; want error %v", report, err, tc.wantError)
+			}
+		})
+	}
+	zero := int64(0)
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err = database.Exec(`CREATE TABLE ifrs_ledgers (
+		id INTEGER, entity_id INTEGER, transaction_id INTEGER, currency_id INTEGER,
+		vat_id INTEGER, post_account INTEGER, folio_account INTEGER, line_item_id INTEGER,
+		posting_date TEXT, entry_type TEXT, amount NUMERIC, created_at TEXT, hash TEXT
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = VerifyCompatLedgerChainStrict(t.Context(), database, "sqlite", CompatHashOptions{}, "test-key", 1, CompatChainAnchor{ExpectedRowCount: &zero}); err != nil {
+		t.Fatalf("anchored empty ledger: %v", err)
+	}
+}

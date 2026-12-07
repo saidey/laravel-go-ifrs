@@ -117,6 +117,12 @@ Each posted entry stores both its foreign-currency amounts (`foreign_debit`, `fo
 
 Single-currency account types (`Bank`) require their account currency (set with `SetAccountCurrency`, defaulting to the reporting currency) to match the transaction currency unless the transaction is in the reporting currency; mismatches return `ErrInvalidCurrency`.
 
+## PHP-compatible ledger chain verification
+
+`VerifyCompatLedgerChain` reports hash mismatches and missing ID ranges, but gaps do not cause an error. A predecessor read before the requested start is used without verification. Its report alone cannot detect a truncated tail or an empty ledger.
+
+`VerifyCompatLedgerChainStrict` checks the full chain from ID 1 and fails on a mismatch, any gap, or an unverified leading predecessor. Supply an expected head hash or row count captured independently in trusted storage with `CompatChainAnchor`. A trusted head hash is needed to detect rewritten rows at the same count. The legacy hash chain cannot establish integrity if an attacker can rewrite both ledger hashes and the trusted checkpoint. Use a consistent read-only transaction when writers may be active, as described in the function documentation.
+
 ## Implemented
 
 - Laravel package registration and migrations.

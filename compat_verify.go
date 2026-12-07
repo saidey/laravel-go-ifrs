@@ -26,6 +26,8 @@ type CompatChainReport struct {
 	MismatchID               int64
 	ExpectedHash, StoredHash string
 	Gaps                     []CompatChainGap
+	HeadHash                 string
+	UnverifiedPredecessor    bool
 }
 
 // CompatQueryer reads ledger pages from a database, transaction, or connection.
@@ -36,8 +38,11 @@ type CompatQueryer interface {
 // VerifyCompatLedgerRows verifies ordered rows using eloquent-ifrs (MIT) hashing.
 // predecessor, when non-nil, is the row immediately before the requested range;
 // only its ID and stored hash are used. Rows must have strictly increasing IDs.
+// Gaps are advisory, a supplied predecessor is unverified, and this function
+// cannot detect a missing tail without an independently stored anchor.
 func VerifyCompatLedgerRows(rows []CompatLedgerStoredRow, opts CompatHashOptions, appKey string, predecessor *CompatLedgerStoredRow) (CompatChainReport, error) {
 	var report CompatChainReport
+	report.UnverifiedPredecessor = predecessor != nil
 	prev := predecessor
 	for i := range rows {
 		row := &rows[i]
@@ -59,6 +64,7 @@ func VerifyCompatLedgerRows(rows []CompatLedgerStoredRow, opts CompatHashOptions
 			report.MismatchID, report.ExpectedHash, report.StoredHash = row.ID, expected, row.Hash
 		}
 		prev = row
+		report.HeadHash = row.Hash
 	}
 	return report, nil
 }
@@ -68,6 +74,9 @@ func VerifyCompatLedgerRows(rows []CompatLedgerStoredRow, opts CompatHashOptions
 // pass a read-only *sql.Tx at REPEATABLE READ or higher. For MySQL use START
 // TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY; for PostgreSQL use BEGIN
 // ISOLATION LEVEL REPEATABLE READ READ ONLY. This function opens no transaction.
+// Gaps and a leading predecessor are reported but do not cause an error.
+// This function cannot detect truncation without an independent anchor. Use
+// VerifyCompatLedgerChainStrict when these conditions must fail verification.
 func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect string, opts CompatHashOptions, appKey string, fromID, limit int64) (CompatChainReport, error) {
 	var report CompatChainReport
 	if fromID < 1 || limit < 1 || limit > 1000 {
@@ -134,6 +143,7 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 			break
 		}
 		if page[0].ID < fromID {
+			report.UnverifiedPredecessor = true
 			prev = &page[0]
 			page = page[1:]
 		}
@@ -146,6 +156,7 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 				return report, err
 			}
 			report.Checked += part.Checked
+			report.HeadHash = part.HeadHash
 			report.Gaps = append(report.Gaps, part.Gaps...)
 			if report.MismatchID == 0 && part.MismatchID != 0 {
 				report.MismatchID, report.ExpectedHash, report.StoredHash = part.MismatchID, part.ExpectedHash, part.StoredHash
@@ -156,6 +167,61 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 			break
 		}
 		start = prev.ID + 1
+	}
+	return report, nil
+}
+
+// CompatChainAnchor is a trusted, independently stored checkpoint of the full
+// ledger. At least one field must be supplied. A row count of zero is valid.
+type CompatChainAnchor struct {
+	ExpectedHeadHash string
+	ExpectedRowCount *int64
+}
+
+// VerifyCompatLedgerChainStrict verifies the full chain from ID 1 and returns
+// an error for gaps, an unverified leading predecessor, mismatches, or a
+// missing or failed independent anchor. Callers must obtain the anchor from
+// trusted storage outside the ledger being verified. A row count alone cannot
+// authenticate rewritten rows, and even a head hash cannot authenticate the
+// earlier chain if an attacker can rewrite rows and the trusted checkpoint.
+func VerifyCompatLedgerChainStrict(ctx context.Context, db CompatQueryer, dialect string, opts CompatHashOptions, appKey string, limit int64, anchor CompatChainAnchor) (CompatChainReport, error) {
+	if anchor.ExpectedHeadHash == "" && anchor.ExpectedRowCount == nil {
+		return CompatChainReport{}, fmt.Errorf("ifrs: strict ledger verification requires an anchor")
+	}
+	if anchor.ExpectedRowCount != nil && *anchor.ExpectedRowCount < 0 {
+		return CompatChainReport{}, fmt.Errorf("ifrs: invalid expected ledger row count")
+	}
+	if limit < 1 || limit > 1000 {
+		return CompatChainReport{}, fmt.Errorf("ifrs: invalid ledger page limit")
+	}
+	invalid, err := db.QueryContext(ctx, "SELECT "+CompatColumnID+" FROM "+CompatTableLedgers+" WHERE "+CompatColumnID+" < 1 LIMIT 1")
+	if err != nil {
+		return CompatChainReport{}, err
+	}
+	hasInvalidID := invalid.Next()
+	queryErr := invalid.Err()
+	closeErr := invalid.Close()
+	if queryErr != nil {
+		return CompatChainReport{}, queryErr
+	}
+	if closeErr != nil {
+		return CompatChainReport{}, closeErr
+	}
+	if hasInvalidID {
+		return CompatChainReport{UnverifiedPredecessor: true}, fmt.Errorf("ifrs: invalid leading ledger ID")
+	}
+	report, err := VerifyCompatLedgerChain(ctx, db, dialect, opts, appKey, 1, limit)
+	if err != nil {
+		return report, err
+	}
+	if report.UnverifiedPredecessor || len(report.Gaps) != 0 || report.MismatchID != 0 {
+		return report, fmt.Errorf("ifrs: ledger chain verification failed")
+	}
+	if anchor.ExpectedHeadHash != "" && report.HeadHash != anchor.ExpectedHeadHash {
+		return report, fmt.Errorf("ifrs: ledger head does not match anchor")
+	}
+	if anchor.ExpectedRowCount != nil && report.Checked != *anchor.ExpectedRowCount {
+		return report, fmt.Errorf("ifrs: ledger row count does not match anchor")
 	}
 	return report, nil
 }
