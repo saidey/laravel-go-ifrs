@@ -1,24 +1,33 @@
 package ifrs
 
 import (
-	"math"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
 // PHP oracle: docker run --rm php:8.5-cli php -d precision=14 -r '$v=[100.0,12.5,-12.5,0.1+0.2,1e15,1e14,99999999999999.0,123456789012345678.0,0.0001,0.00001,-0.0,1234567890.1234];foreach($v as $x){echo (string)$x,"|";}'
-func TestPHPFloatString(t *testing.T) {
+func TestPHPLedgerAmountString(t *testing.T) {
 	for _, v := range []struct {
-		value     float64
+		value     string
 		precision int
 		want      string
 	}{
-		{100, 14, "100"}, {12.5, 14, "12.5"}, {-12.5, 14, "-12.5"}, {0.1 + 0.2, 14, "0.3"}, {1e15, 14, "1.0E+15"}, {1e14, 14, "1.0E+14"}, {99999999999999.0, 14, "99999999999999"}, {123456789012345678.0, 14, "1.2345678901235E+17"}, {1e-4, 14, "0.0001"}, {1e-5, 14, "1.0E-5"}, {math.Copysign(0, -1), 14, "-0"}, {1234567890.1234, 14, "1234567890.1234"},
-		{1e14, 0, "1.0E+14"}, {1e14, -1, "100000000000000"}, {1e17, -1, "1.0E+17"}, {1.2345678901234567, -1, "1.2345678901234567"}, {1e-5, -1, "1.0E-5"}, {math.Inf(1), 14, "INF"}, {math.Inf(-1), 14, "-INF"}, {math.NaN(), 14, "NAN"},
-		{12345, 3, "1.23E+4"},
+		{"100", 14, "100"}, {"12.5", 14, "12.5"}, {"-12.5", 14, "-12.5"}, {"0.30000000000000004", 14, "0.3"}, {"1000000000000000", 14, "1.0E+15"},
+		{"100000000000000", 14, "1.0E+14"}, {"99999999999999.0", 14, "99999999999999"}, {"123456789012345678.0", 14, "1.2345678901235E+17"},
+		{"0.0001", 14, "0.0001"}, {"0.00001", 14, "1.0E-5"}, {"-0", 14, "-0"}, {"1234567890.1234", 14, "1234567890.1234"},
+		{"100000000000000", 0, "1.0E+14"}, {"100000000000000", -1, "100000000000000"}, {"100000000000000000", -1, "1.0E+17"},
+		{"1.2345678901234567", -1, "1.2345678901234567"}, {"0.00001", -1, "1.0E-5"}, {"12345", 3, "1.23E+4"},
+		{"1" + strings.Repeat("0", 309), 14, "INF"}, {"-1" + strings.Repeat("0", 309), 14, "-INF"},
+		{"-1" + strings.Repeat("0", 309), 3, "-IN"},
+		{"0." + strings.Repeat("0", 323) + "5", 14, "4.9406564584125E-324"},
+		{"0." + strings.Repeat("0", 323) + "5", -1, "5.0E-324"},
+		{"-0." + strings.Repeat("0", 323) + "1", 14, "-0"},
+		{"1.234567890123456789", 18, "1.23456789012345669"},
 	} {
-		if got := phpFloatString(v.value, v.precision); got != v.want {
-			t.Errorf("%v precision %d: got %q, want %q", v.value, v.precision, got, v.want)
+		if got, err := phpLedgerAmountString(v.value, v.precision); err != nil || got != v.want {
+			t.Errorf("%q precision %d: got %q, error %v, want %q", v.value, v.precision, got, err, v.want)
 		}
 	}
 }
@@ -34,12 +43,12 @@ func TestCompatLedgerHash(t *testing.T) {
 		return v
 	}
 	id := func(v int64) *int64 { return &v }
-	first := CompatLedgerRow{1, 2, 3, nil, 4, 5, nil, date("2024-01-02 00:00:00"), "D", 12.5, date("2024-01-02 03:04:05")}
-	second := CompatLedgerRow{1, 2, 3, id(6), 5, 4, id(7), date("2024-01-03 00:00:00"), "C", -42.25, date("2024-01-03 04:05:06")}
-	large := CompatLedgerRow{9, 8, 7, nil, 6, 5, nil, date("2024-02-01 00:00:00"), "D", 1e25, date("2024-02-01 01:02:03")}
+	first := CompatLedgerRow{1, 2, 3, nil, 4, 5, nil, date("2024-01-02 00:00:00"), "D", "12.5", date("2024-01-02 03:04:05")}
+	second := CompatLedgerRow{1, 2, 3, id(6), 5, 4, id(7), date("2024-01-03 00:00:00"), "C", "-42.25", date("2024-01-03 04:05:06")}
+	large := CompatLedgerRow{9, 8, 7, nil, 6, 5, nil, date("2024-02-01 00:00:00"), "D", "10000000000000000000000000", date("2024-02-01 01:02:03")}
 	latin := large
 	latin.EntryType = "\xe9"
-	latin.Amount = 1e-5
+	latin.Amount = "0.00001"
 	firstHash := "5f397371b0d9da83bfe582f11c5a5fa10bc5b4b6137fa8702b2b29b704a7a224"
 	for _, v := range []struct {
 		name, algo, prev string
@@ -56,8 +65,8 @@ func TestCompatLedgerHash(t *testing.T) {
 		{"sha512", "sha512", "test-key", first, "123452024-01-02 00:00:00D12.52024-01-02 03:04:05test-key", "ef9a7f661f6eb7b9f6d524420f78d4993297dbeaec7f6092c182ef3921b0ddcc99709beae21f2771094c26b137deb303471af5f91dff5ed29e4b50b8cf56b283"},
 	} {
 		t.Run(v.name, func(t *testing.T) {
-			if got := compatLedgerString(v.prev, v.row, 0); got != v.serialized {
-				t.Errorf("serialized %q, want %q", got, v.serialized)
+			if got, err := compatLedgerString(v.prev, v.row, 0); err != nil || got != v.serialized {
+				t.Errorf("serialized %q, error %v; want %q", got, err, v.serialized)
 			}
 			got, err := CompatLedgerHash(CompatHashOptions{Algorithm: v.algo}, v.prev, v.row)
 			if err != nil || got != v.hash {
@@ -67,7 +76,7 @@ func TestCompatLedgerHash(t *testing.T) {
 	}
 	// PHP oracle: docker run --rm php:8.5-cli php -d error_reporting=0 -r 'foreach([14,-1,3] as $p){ini_set("precision",$p);$r=[1,2,3,null,4,5,null,"2024-01-02 00:00:00","D",1e14,"2024-01-02 03:04:05","test-key"];echo hash("sha256",utf8_encode(implode($r))),"\n";}'
 	precisionRow := first
-	precisionRow.Amount = 1e14
+	precisionRow.Amount = "100000000000000"
 	for _, v := range []struct {
 		precision int
 		want      string
@@ -83,5 +92,44 @@ func TestCompatLedgerHash(t *testing.T) {
 	}
 	if _, err := CompatLedgerHash(CompatHashOptions{Algorithm: "unknown"}, "test-key", first); err == nil {
 		t.Error("unsupported algorithm accepted")
+	}
+
+	// PHP 8.5 oracle: the first row above, with floatval applied to each
+	// decimal string and ini_set("precision", $precision) before hashing.
+	for _, v := range []struct {
+		amount           string
+		precision        int
+		serialized, hash string
+	}{
+		{"12.50", 14, "12.5", firstHash},
+		{"12.500", 14, "12.5", firstHash},
+		{"12.5000", 14, "12.5", firstHash},
+		{"1234567890.1234", 14, "1234567890.1234", "ae0c504fe4d12ca0a9c57840a3f9865beccdda78e34f961c61563b9ff2e0e0aa"},
+		{"-0.0000", 14, "-0", "5918074c69ab506d4f264dfc6c5116d78d78f8b3f4f4260dae520cff83a80b38"},
+		{"9007199254740993.0000", -1, "9007199254740992", "0ada56cc4954c5b2ee19a665c716fd892f22736e4eda99f204accdb8d103c04a"},
+		{"9999999999999999.0000", 16, "1.0E+16", "cedb1e697884d2d42cf90554512957ac66c8f7f7ef32360e6b8f4e68ebec1631"},
+		{"99999999999999999.0000", -1, "1.0E+17", "fb6494a55ee48d860d9cc249af51ada208e363e3ed82f5d5d443758c74a4bc0b"},
+		{"0.000099999999999999999", -1, "0.0001", "deb91f9fd3eedb011eeb22246db827ed4450cc187934a005e02c58689f64b612"},
+		{"2.6750", 3, "2.67", "de4af250cc900be17873ce6de4a22f696a381cc2a98d4408cada9f245702f08a"},
+		{"1.2500", 2, "1.2", "68f775f48553a10a987e5040464a5abd9ac9bc8d5cb64a40f0a354484a4ee873"},
+	} {
+		t.Run(v.amount, func(t *testing.T) {
+			row := first
+			row.Amount = v.amount
+			want := "123452024-01-02 00:00:00D" + v.serialized + "2024-01-02 03:04:05test-key"
+			if got, err := compatLedgerString("test-key", row, v.precision); err != nil || got != want {
+				t.Errorf("serialized %q, error %v; want %q", got, err, want)
+			}
+			if got, err := CompatLedgerHash(CompatHashOptions{Precision: v.precision}, "test-key", row); err != nil || got != v.hash {
+				t.Errorf("hash %q, error %v; want %q", got, err, v.hash)
+			}
+		})
+	}
+	for _, invalid := range []string{"", "NAN", "INF", "1e3", "1/2", " 1.00", "4.00x"} {
+		row := first
+		row.Amount = invalid
+		if _, err := CompatLedgerHash(CompatHashOptions{}, "test-key", row); !errors.Is(err, ErrInvalidAmount) {
+			t.Errorf("invalid amount %q: got %v, want ErrInvalidAmount", invalid, err)
+		}
 	}
 }

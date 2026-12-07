@@ -26,9 +26,11 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	}
 	date := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	previous := "app-key"
-	for _, id := range []int64{1, 2, 3, 4, 5} {
-		row := CompatLedgerRow{EntityID: 1, TransactionID: id, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: float64(id), CreatedAt: date}
-		hash, err := CompatLedgerHash(CompatHashOptions{}, previous, row)
+	opts := CompatHashOptions{Precision: -1}
+	for i, amount := range []string{"1.00", "2.1250", "1234567890123.1234", "0.00001", "5.000"} {
+		id := int64(i + 1)
+		row := CompatLedgerRow{EntityID: 1, TransactionID: id, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: amount, CreatedAt: date}
+		hash, err := CompatLedgerHash(opts, previous, row)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +42,7 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	}
 	check := func(start, size int64) CompatChainReport {
 		t.Helper()
-		report, err := VerifyCompatLedgerChain(context.Background(), db, "sqlite", CompatHashOptions{}, "app-key", start, size)
+		report, err := VerifyCompatLedgerChain(context.Background(), db, "sqlite", opts, "app-key", start, size)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +56,7 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err = VerifyCompatLedgerChain(context.Background(), tx, "sqlite", CompatHashOptions{}, "app-key", 1, 2)
+	report, err = VerifyCompatLedgerChain(context.Background(), tx, "sqlite", opts, "app-key", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +69,8 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 	if _, err = db.Exec("DELETE FROM ifrs_ledgers WHERE id = 4"); err != nil {
 		t.Fatal(err)
 	}
-	gapRow := CompatLedgerRow{EntityID: 1, TransactionID: 5, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: 5, CreatedAt: date}
-	gapHash, err := CompatLedgerHash(CompatHashOptions{}, "app-key", gapRow)
+	gapRow := CompatLedgerRow{EntityID: 1, TransactionID: 5, CurrencyID: 1, PostAccount: 2, FolioAccount: 3, PostingDate: date, EntryType: "D", Amount: "5", CreatedAt: date}
+	gapHash, err := CompatLedgerHash(opts, "app-key", gapRow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +109,9 @@ func TestVerifyCompatLedgerChain(t *testing.T) {
 }
 
 func TestVerifyCompatLedgerRowsValidation(t *testing.T) {
-	_, err := VerifyCompatLedgerRows([]CompatLedgerStoredRow{{ID: 2}, {ID: 2}}, CompatHashOptions{}, "key", nil)
-	if err == nil {
+	row := CompatLedgerStoredRow{ID: 2, CompatLedgerRow: CompatLedgerRow{Amount: "1.00"}}
+	report, err := VerifyCompatLedgerRows([]CompatLedgerStoredRow{row, row}, CompatHashOptions{}, "key", nil)
+	if err == nil || report.Checked != 1 {
 		t.Fatal("expected unordered IDs to fail")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,18 +73,25 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 	if fromID < 1 || limit < 1 || limit > 1000 {
 		return report, fmt.Errorf("ifrs: invalid ledger start ID or page limit")
 	}
-	var p1, p2 string
+	var p1, p2, amountColumn string
 	switch dialect {
-	case "sqlite", "mysql":
+	case "sqlite":
 		p1, p2 = "?", "?"
+		// SQLite stores non-integral NUMERIC values as REAL. Ask for enough
+		// digits to recover the stored value, preserving integers as text.
+		amountColumn = "CASE WHEN typeof(amount) = 'real' THEN printf('%!.17g', amount) ELSE CAST(amount AS TEXT) END"
+	case "mysql":
+		p1, p2 = "?", "?"
+		amountColumn = "CAST(amount AS CHAR)"
 	case "postgres":
 		p1, p2 = "$1", "$2"
+		amountColumn = "CAST(amount AS TEXT)"
 	default:
 		return report, fmt.Errorf("ifrs: unsupported dialect %q", dialect)
 	}
 	// Include the predecessor in the ordered stream, even when fromID is absent.
 	start := fromID - 1
-	columns := []string{CompatColumnID, CompatColumnEntityID, CompatColumnTransactionID, CompatColumnCurrencyID, CompatColumnVatID, CompatColumnPostAccount, CompatColumnFolioAccount, CompatColumnLineItemID, CompatColumnPostingDate, CompatColumnEntryType, CompatColumnAmount, CompatColumnCreatedAt, CompatColumnHash}
+	columns := []string{CompatColumnID, CompatColumnEntityID, CompatColumnTransactionID, CompatColumnCurrencyID, CompatColumnVatID, CompatColumnPostAccount, CompatColumnFolioAccount, CompatColumnLineItemID, CompatColumnPostingDate, CompatColumnEntryType, amountColumn, CompatColumnCreatedAt, CompatColumnHash}
 	query := "SELECT " + strings.Join(columns, ", ") + " FROM " + CompatTableLedgers + " WHERE " + CompatColumnID + " >= " + p1 + " ORDER BY " + CompatColumnID + " LIMIT " + p2
 	var prev *CompatLedgerStoredRow
 	for {
@@ -99,6 +107,9 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 			var posting, created compatTime
 			if err = result.Scan(&row.ID, &row.EntityID, &row.TransactionID, &row.CurrencyID, &vat, &row.PostAccount, &row.FolioAccount, &line, &posting, &row.EntryType, &row.Amount, &created, &hash); err != nil {
 				break
+			}
+			if dialect == "sqlite" {
+				row.Amount = expandCompatSQLiteAmount(row.Amount)
 			}
 			if vat.Valid {
 				row.VatID = &vat.Int64
@@ -147,6 +158,23 @@ func VerifyCompatLedgerChain(ctx context.Context, db CompatQueryer, dialect stri
 		start = prev.ID + 1
 	}
 	return report, nil
+}
+
+func expandCompatSQLiteAmount(amount string) string {
+	mantissa, exponent, scientific := strings.Cut(amount, "e")
+	if !scientific || !compatLedgerAmountPattern.MatchString(mantissa) {
+		return amount
+	}
+	shift, err := strconv.Atoi(exponent)
+	if err != nil || shift < -324 || shift > 308 {
+		return amount
+	}
+	sign := ""
+	if mantissa[0] == '-' {
+		sign, mantissa = "-", mantissa[1:]
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	return sign + compatPlainDecimal(whole+fraction, len(whole)+shift)
 }
 
 type compatTime struct{ time.Time }
