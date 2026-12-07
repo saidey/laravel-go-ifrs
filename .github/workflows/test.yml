@@ -8,24 +8,6 @@ permissions:
   contents: read
 
 jobs:
-  secrets:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Scan outgoing commits and snapshot
-        env:
-          SCAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [ -n "$SCAN_BASE" ] && git cat-file -e "${SCAN_BASE}^{commit}" 2>/dev/null; then
-            ./scripts/scan-secrets.sh "$SCAN_BASE"
-          else
-            ./scripts/scan-secrets.sh
-          fi
-
   sqlite:
     runs-on: ubuntu-latest
     steps:

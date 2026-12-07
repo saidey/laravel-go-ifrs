@@ -16,6 +16,10 @@ Use a dedicated test database for `IFRS_TEST_DATABASE_URL`. The default SQLite t
 
 The package is in early development. Discuss substantial API or accounting behavior changes in a repository issue before implementing them.
 
+## Required secrets check
+
+The repository owner must configure branch protection for the default branch to require the GitHub Actions check `trusted-secrets-scan` before merging. Require pull request reviews, restrict bypasses, and protect changes to the trusted workflow and scanner with owner review. The pull request scan runs the workflow and scanner from the target base commit and reads the proposed commits only as Git objects. On its first rollout, merge the trusted workflow to the protected base before relying on the check. Verify the required check runs and blocks a fork pull request containing a synthetic test secret. If a merge queue is enabled, configure and verify an equivalent required scan for merge groups before using it.
+
 ## Release checklist
 
 - Use synthetic data in fixtures, examples, and documentation. Check the outgoing commits for real names, business data, and credentials.
